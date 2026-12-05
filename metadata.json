@@ -1,0 +1,6 @@
+{
+  "name": "LoanFAC Loan Origination System",
+  "description": "Enterprise Loan Origination System for Home Loan, Commercial Property Loan, and Loan Against Property with RBAC, configurable underwriting, workflow routing, document OCR review, sanction, disbursement, and audit trails.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
