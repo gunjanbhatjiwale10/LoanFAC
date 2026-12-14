@@ -3,8 +3,28 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
+import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import { db, ZERO_COST_TOOL_REGISTER } from './server/db.ts';
+import {
+  AlreadyBootstrappedError,
+  db as defaultDb,
+  LastSystemAdminError,
+  LoanFacDatabase,
+  ResetTokenInvalidOrExpiredError,
+  ZERO_COST_TOOL_REGISTER,
+} from './server/db.ts';
+import {
+  constantTimeSecretEqual,
+  decryptTotpSecret,
+  encryptTotpSecret,
+  HASH_ALGORITHM,
+  hashPassword,
+  isTotpEncryptionKeyConfigured,
+  sha256Hex,
+  TotpEncryptionConfigError,
+  validateBootstrapSecretConfig,
+  verifyPassword,
+} from './server/crypto.ts';
 import { buildOtpAuthUri, generateTotpSecret, verifyTotpCode } from './server/totp.ts';
 import {
   calculateCompleteness,
@@ -37,7 +57,8 @@ import {
 } from './src/shared/types.ts';
 
 interface SessionRecord {
-  token: string;
+  token?: string;
+  tokenHash: string;
   userId: string;
   originAdminUserId?: string;
   createdAt: number;
@@ -49,8 +70,6 @@ interface AuthedRequest extends Request {
   user?: UserAccount;
   session?: SessionRecord;
 }
-
-const sessions = new Map<string, SessionRecord>();
 
 const COMMON_WEAK_PASSWORDS = new Set([
   'password',
@@ -76,9 +95,62 @@ const COMMON_WEAK_PASSWORDS = new Set([
   'test@1234',
 ]);
 
-const HASH_ALGORITHM = 'scrypt-n16384-r8-p1';
 const VALID_ROLES = Object.keys(USER_ROLE_LABELS) as UserRole[];
 const VALID_USER_STATUSES: UserAccountStatus[] = ['ACTIVE', 'INACTIVE', 'SUSPENDED', 'LOCKED', 'ARCHIVED'];
+const PRIVILEGED_MFA_ROLES: UserRole[] = [
+  'SYSTEM_ADMIN',
+  'CREDIT_MANAGER',
+  'REGIONAL_MANAGER',
+  'FINANCE_MANAGER',
+  'AUDITOR',
+];
+const VALID_APPLICATION_STATUSES: ApplicationStatus[] = [
+  'DRAFT',
+  'SUBMITTED',
+  'PENDING_KYC',
+  'PENDING_DOCUMENTS',
+  'OPERATIONS_REVIEW',
+  'PENDING_CREDIT',
+  'CREDIT_ASSESSMENT',
+  'PENDING_LEGAL',
+  'PENDING_TECHNICAL',
+  'REFERRED_REWORK',
+  'APPROVED',
+  'CONDITIONAL_APPROVAL',
+  'REJECTED',
+  'SANCTIONED',
+  'PENDING_DOCUMENTATION',
+  'PENDING_DISBURSEMENT',
+  'PARTIALLY_DISBURSED',
+  'DISBURSED',
+  'CANCELLED',
+];
+const RESTRICTED_WORKFLOW_JUMP_STATUSES: ApplicationStatus[] = [
+  'APPROVED',
+  'CONDITIONAL_APPROVAL',
+  'SANCTIONED',
+  'PARTIALLY_DISBURSED',
+  'DISBURSED',
+];
+const MFA_POLICY_EXEMPT_PATHS = new Set([
+  '/api/auth/me',
+  '/api/auth/logout',
+  '/api/auth/change-password',
+  '/api/auth/mfa/enroll',
+  '/api/auth/mfa/verify-enroll',
+]);
+
+function isReleaseBuild(): boolean {
+  return process.env.NODE_ENV === 'production' || process.env.LOS_RELEASE_BUILD === 'true';
+}
+
+function isMfaRequiredForUser(user: UserAccount, settings: SecuritySettings): boolean {
+  if (settings.mfaPolicy === 'ALL_USERS') return true;
+  if (settings.mfaPolicy === 'PRIVILEGED_ROLES') {
+    return PRIVILEGED_MFA_ROLES.includes(user.role);
+  }
+  return false;
+}
 
 function productPrefix(product: LoanProduct): string {
   if (product === 'LOAN_AGAINST_PROPERTY') return 'LAP';
@@ -97,49 +169,12 @@ function asyncHandler(
 ) {
   return (req: Request, res: Response, next: NextFunction): void => {
     Promise.resolve(fn(req as AuthedRequest, res, next)).catch((err) => {
-      console.error('[LoanFAC API Error]', err);
+      console.error('[LoanFAC API Error]', err instanceof Error ? err.message : 'Unexpected error');
       if (!res.headersSent) {
         res.status(500).json({ error: 'An unexpected server error occurred while processing the request.' });
       }
     });
   };
-}
-
-function hashPassword(password: string, saltHex?: string): { saltHex: string; hashHex: string } {
-  const salt = saltHex ? Buffer.from(saltHex, 'hex') : crypto.randomBytes(16);
-  const derived = crypto.scryptSync(password, salt, 64);
-  return { saltHex: salt.toString('hex'), hashHex: derived.toString('hex') };
-}
-
-function verifyPassword(password: string, saltHex: string, expectedHashHex: string): boolean {
-  try {
-    const { hashHex } = hashPassword(password, saltHex);
-    const a = Buffer.from(hashHex, 'hex');
-    const b = Buffer.from(expectedHashHex, 'hex');
-    if (a.length !== b.length) return false;
-    return crypto.timingSafeEqual(a, b);
-  } catch {
-    return false;
-  }
-}
-
-function sha256Hex(raw: string): string {
-  return crypto.createHash('sha256').update(raw, 'utf8').digest('hex');
-}
-
-function getConfiguredBootstrapSecret(): string | null {
-  const secret = process.env.LOS_BOOTSTRAP_SECRET?.trim();
-  if (!secret || secret.length < 8 || secret.startsWith('MY_')) return null;
-  return secret;
-}
-
-function verifyBootstrapSecret(candidate: string): boolean {
-  const expected = getConfiguredBootstrapSecret();
-  if (!expected) return true;
-  const a = Buffer.from(candidate, 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
 }
 
 function validatePasswordPolicy(password: string, settings: SecuritySettings): string | null {
@@ -167,94 +202,6 @@ function validatePasswordPolicy(password: string, settings: SecuritySettings): s
   }
   return null;
 }
-
-function revokeUserSessions(userId: string): void {
-  for (const [tok, sess] of sessions.entries()) {
-    if (sess.userId === userId || sess.originAdminUserId === userId) {
-      sessions.delete(tok);
-    }
-  }
-}
-
-async function issueSession(
-  user: UserAccount,
-  mfaVerified = true,
-  originAdminUserId?: string
-): Promise<SessionRecord> {
-  const settings = await db.getSecuritySettings();
-  const ttlMs = Math.max(5, settings.sessionDurationMinutes) * 60 * 1000;
-  const token = crypto.randomBytes(32).toString('hex');
-  const now = Date.now();
-  const session: SessionRecord = {
-    token,
-    userId: user.id,
-    originAdminUserId,
-    createdAt: now,
-    expiresAt: now + ttlMs,
-    mfaVerified,
-  };
-  sessions.set(token, session);
-  return session;
-}
-
-async function verifyReauth(
-  req: AuthedRequest,
-  reauthPassword: string,
-  actionLabel: string
-): Promise<boolean> {
-  const actor = req.user!;
-  const cred = await db.getCredential(actor.id);
-  if (!cred || !reauthPassword || !verifyPassword(reauthPassword, cred.saltHex, cred.passwordHash)) {
-    await db.addAuthEvent({
-      eventType: 'REAUTH_FAILED',
-      outcome: 'FAILURE',
-      actorId: actor.id,
-      actorName: actor.name,
-      actorRole: actor.role,
-      targetUserId: actor.id,
-      targetIdentifier: actor.email,
-      sourceIp: getRequestIp(req),
-      summary: `Re-authentication failed before sensitive action: ${actionLabel}.`,
-    });
-    return false;
-  }
-  await db.addAuthEvent({
-    eventType: 'REAUTH_SUCCESS',
-    outcome: 'SUCCESS',
-    actorId: actor.id,
-    actorName: actor.name,
-    actorRole: actor.role,
-    targetUserId: actor.id,
-    targetIdentifier: actor.email,
-    sourceIp: getRequestIp(req),
-    summary: `Re-authentication verified for sensitive action: ${actionLabel}.`,
-  });
-  return true;
-}
-
-const requireAuth = asyncHandler(async (req: AuthedRequest, res: Response, next: NextFunction) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Authentication required. Unauthenticated requests are denied.' });
-    return;
-  }
-  const token = authHeader.slice(7).trim();
-  const session = sessions.get(token);
-  if (!session || session.expiresAt < Date.now()) {
-    if (session) sessions.delete(token);
-    res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
-    return;
-  }
-  const user = await db.getUserById(session.userId);
-  if (!user || user.status !== 'ACTIVE') {
-    sessions.delete(token);
-    res.status(403).json({ error: 'Account is inactive, suspended, archived, or locked.' });
-    return;
-  }
-  req.user = user;
-  req.session = session;
-  next();
-});
 
 function blockReadOnlyAuditor(req: AuthedRequest, res: Response, next: NextFunction): void {
   if (req.user?.role === 'AUDITOR') {
@@ -323,11 +270,181 @@ function sanitizeCsvCell(val: unknown): string {
   return `"${str.replace(/"/g, '""')}"`;
 }
 
-async function startServer() {
-  await db.ensureReady();
-
+export function createApp(database: LoanFacDatabase = defaultDb): express.Express {
+  const db = database;
   const app = express();
   app.use(express.json({ limit: '5mb' }));
+
+  async function issueSession(
+    user: UserAccount,
+    mfaVerified: boolean,
+    originAdminUserId?: string,
+    sourceIp?: string
+  ): Promise<SessionRecord & { token: string }> {
+    const settings = await db.getSecuritySettings();
+    const ttlMs = Math.max(1, settings.sessionDurationMinutes) * 60 * 1000;
+    const token = crypto.randomBytes(32).toString('hex');
+    const tokenHash = sha256Hex(token);
+    const now = Date.now();
+    const expiresAt = now + ttlMs;
+    await db.createSession({
+      tokenHash,
+      userId: user.id,
+      originAdminUserId,
+      mfaVerified,
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(expiresAt).toISOString(),
+      sourceIp,
+    });
+    return {
+      token,
+      tokenHash,
+      userId: user.id,
+      originAdminUserId,
+      createdAt: now,
+      expiresAt,
+      mfaVerified,
+    };
+  }
+
+  async function revokeUserSessionsAndLog(
+    userId: string,
+    actor: { id: string; name: string; role: string },
+    sourceIp: string,
+    reason: string,
+    targetIdentifier?: string
+  ): Promise<number> {
+    const count = await db.revokeAllSessionsForUser(userId);
+    if (count > 0) {
+      await db.addAuthEvent({
+        eventType: 'SESSION_REVOKED',
+        outcome: 'SUCCESS',
+        actorId: actor.id,
+        actorName: actor.name,
+        actorRole: actor.role,
+        targetUserId: userId,
+        targetIdentifier,
+        sourceIp,
+        summary: `Revoked ${count} active session(s) for ${userId}: ${reason}`,
+      });
+    }
+    return count;
+  }
+
+  async function verifyReauth(
+    req: AuthedRequest,
+    reauthPassword: string,
+    actionLabel: string
+  ): Promise<boolean> {
+    const actor = req.user!;
+    const cred = await db.getCredential(actor.id);
+    if (!cred || !reauthPassword || !verifyPassword(reauthPassword, cred.saltHex, cred.passwordHash)) {
+      await db.addAuthEvent({
+        eventType: 'REAUTH_FAILED',
+        outcome: 'FAILURE',
+        actorId: actor.id,
+        actorName: actor.name,
+        actorRole: actor.role,
+        targetUserId: actor.id,
+        targetIdentifier: actor.email,
+        sourceIp: getRequestIp(req),
+        summary: `Re-authentication failed before sensitive action: ${actionLabel}.`,
+      });
+      return false;
+    }
+    await db.addAuthEvent({
+      eventType: 'REAUTH_SUCCESS',
+      outcome: 'SUCCESS',
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.role,
+      targetUserId: actor.id,
+      targetIdentifier: actor.email,
+      sourceIp: getRequestIp(req),
+      summary: `Re-authentication verified for sensitive action: ${actionLabel}.`,
+    });
+    return true;
+  }
+
+  const requireAuth = asyncHandler(async (req: AuthedRequest, res: Response, next: NextFunction) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required. Unauthenticated requests are denied.' });
+      return;
+    }
+    const rawToken = authHeader.slice(7).trim();
+    if (!rawToken) {
+      res.status(401).json({ error: 'Authentication required. Unauthenticated requests are denied.' });
+      return;
+    }
+    const tokenHash = sha256Hex(rawToken);
+    const dbSession = await db.getSessionByTokenHash(tokenHash);
+    if (!dbSession || new Date(dbSession.expiresAt).getTime() <= Date.now()) {
+      if (dbSession) {
+        await db.deleteSessionByTokenHash(tokenHash);
+      }
+      res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
+      return;
+    }
+    const user = await db.getUserById(dbSession.userId);
+    if (!user || user.status !== 'ACTIVE') {
+      await db.deleteSessionByTokenHash(tokenHash);
+      res.status(403).json({ error: 'Account is inactive, suspended, archived, or locked.' });
+      return;
+    }
+
+    req.user = user;
+    req.session = {
+      tokenHash: dbSession.tokenHash,
+      userId: dbSession.userId,
+      originAdminUserId: dbSession.originAdminUserId,
+      createdAt: new Date(dbSession.createdAt).getTime(),
+      expiresAt: new Date(dbSession.expiresAt).getTime(),
+      mfaVerified: dbSession.mfaVerified,
+    };
+
+    // Workstream 4.7: Server-side MFA policy enforcement on protected non-self-service endpoints
+    if (!MFA_POLICY_EXEMPT_PATHS.has(req.path)) {
+      const settings = await db.getSecuritySettings();
+      if (isMfaRequiredForUser(user, settings) && (!user.mfaEnrolled || !dbSession.mfaVerified)) {
+        res.status(403).json({
+          error:
+            'MFA enrollment and server-side verification are required by active Security Settings before accessing this resource.',
+          mfaEnrollmentRequired: true,
+        });
+        return;
+      }
+    }
+
+    next();
+  });
+
+  async function recordBootstrapRejection(
+    ip: string,
+    outcome: 'FAILURE' | 'BLOCKED',
+    summary: string,
+    targetIdentifier?: string
+  ): Promise<void> {
+    await db.addAuthEvent({
+      eventType: 'BOOTSTRAP_REJECTED',
+      outcome,
+      actorId: 'ANONYMOUS',
+      actorName: 'Unauthenticated Caller',
+      actorRole: 'ANONYMOUS',
+      targetIdentifier,
+      sourceIp: ip,
+      summary,
+    });
+    await db.addAudit({
+      actorId: 'ANONYMOUS',
+      actorName: 'Unauthenticated Caller',
+      actorRole: 'SYSTEM_ADMIN',
+      action: 'BOOTSTRAP_REJECTED',
+      entityType: 'SECURITY',
+      entityId: 'IAM_BOOTSTRAP',
+      summary,
+    });
+  }
 
   // Health endpoint
   app.get('/api/health', (_req, res) => {
@@ -335,7 +452,7 @@ async function startServer() {
   });
 
   // ==========================================
-  // PUBLIC AUTH CONFIGURATION & ONE-TIME FIRST-ADMIN BOOTSTRAP (SECTION 25.1)
+  // PUBLIC AUTH CONFIGURATION & ONE-TIME FIRST-ADMIN BOOTSTRAP (WORKSTREAM 1 / SECTION 25.1)
   // ==========================================
   app.get(
     '/api/auth/config',
@@ -344,10 +461,15 @@ async function startServer() {
         db.isBootstrapped(),
         db.getSecuritySettings(),
       ]);
+      const bootstrapCheck = validateBootstrapSecretConfig();
       // Never expose the user directory or credential metadata to unauthenticated callers
       res.json({
         bootstrapped,
-        bootstrapSecretRequired: Boolean(getConfiguredBootstrapSecret()),
+        bootstrapSecretRequired: true,
+        bootstrapSecretConfigured: bootstrapCheck.configured,
+        bootstrapConfigError: bootstrapped ? undefined : bootstrapCheck.reason,
+        totpEncryptionKeyConfigured: isTotpEncryptionKeyConfigured(),
+        releaseBuild: isReleaseBuild(),
         dbEngine: db.getEngineKind(),
         environmentMode: 'LOCAL_ZERO_COST_DEV',
         securitySettings,
@@ -355,21 +477,20 @@ async function startServer() {
     })
   );
 
-  // IAM-BOOT-001..006: Controlled one-time First System Administrator Provisioning
+  // IAM-BOOT-001..006 + Workstream 1: Mandatory secret, constant-time compare, atomic concurrency-safe bootstrap
   app.post(
     '/api/iam/bootstrap',
     asyncHandler(async (req, res) => {
       const ip = getRequestIp(req);
+      const requestedEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : undefined;
+
       if (await db.isBootstrapped()) {
-        await db.addAuthEvent({
-          eventType: 'BOOTSTRAP_REJECTED',
-          outcome: 'BLOCKED',
-          actorId: 'ANONYMOUS',
-          actorName: 'Unauthenticated Caller',
-          actorRole: 'ANONYMOUS',
-          sourceIp: ip,
-          summary: 'Attempted to invoke initial administrator bootstrap after setup was permanently disabled.',
-        });
+        await recordBootstrapRejection(
+          ip,
+          'BLOCKED',
+          'Attempted to invoke initial administrator bootstrap after setup was permanently disabled.',
+          requestedEmail
+        );
         res.status(410).json({
           error:
             'Initial System Administrator bootstrap is permanently disabled. Additional administrators must be provisioned via System Administration -> User Management.',
@@ -377,17 +498,28 @@ async function startServer() {
         return;
       }
 
-      const bootstrapSecret = typeof req.body?.bootstrapSecret === 'string' ? req.body.bootstrapSecret.trim() : '';
-      if (getConfiguredBootstrapSecret() && !verifyBootstrapSecret(bootstrapSecret)) {
-        await db.addAuthEvent({
-          eventType: 'BOOTSTRAP_REJECTED',
-          outcome: 'FAILURE',
-          actorId: 'ANONYMOUS',
-          actorName: 'Unauthenticated Caller',
-          actorRole: 'ANONYMOUS',
-          sourceIp: ip,
-          summary: 'First-administrator bootstrap rejected due to invalid external bootstrap secret.',
+      const bootstrapCheck = validateBootstrapSecretConfig();
+      if (!bootstrapCheck.configured || !bootstrapCheck.secret) {
+        await recordBootstrapRejection(
+          ip,
+          'BLOCKED',
+          `First-administrator bootstrap blocked: ${bootstrapCheck.reason || 'LOS_BOOTSTRAP_SECRET not validly configured.'}`,
+          requestedEmail
+        );
+        res.status(503).json({
+          error: bootstrapCheck.reason || 'LOS_BOOTSTRAP_SECRET must be securely configured before bootstrap.',
         });
+        return;
+      }
+
+      const candidateSecret = typeof req.body?.bootstrapSecret === 'string' ? req.body.bootstrapSecret.trim() : '';
+      if (!candidateSecret || !constantTimeSecretEqual(candidateSecret, bootstrapCheck.secret)) {
+        await recordBootstrapRejection(
+          ip,
+          'FAILURE',
+          'First-administrator bootstrap rejected due to missing or invalid external bootstrap secret.',
+          requestedEmail
+        );
         res.status(403).json({ error: 'Invalid one-time bootstrap secret.' });
         return;
       }
@@ -401,16 +533,19 @@ async function startServer() {
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
       if (!/^[A-Z0-9][A-Z0-9_-]{2,31}$/.test(userId)) {
+        await recordBootstrapRejection(ip, 'FAILURE', 'First-administrator bootstrap rejected: invalid User ID format.', email);
         res.status(400).json({
           error: 'User ID must be 3 to 32 characters using letters, numbers, hyphens, or underscores (e.g. ADMIN-001).',
         });
         return;
       }
       if (name.length < 2) {
+        await recordBootstrapRejection(ip, 'FAILURE', 'First-administrator bootstrap rejected: missing administrator name.', email);
         res.status(400).json({ error: 'Full name is required.' });
         return;
       }
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        await recordBootstrapRejection(ip, 'FAILURE', 'First-administrator bootstrap rejected: invalid email address.', email);
         res.status(400).json({ error: 'A valid corporate email address is required.' });
         return;
       }
@@ -418,16 +553,13 @@ async function startServer() {
       const settings = await db.getSecuritySettings();
       const policyError = validatePasswordPolicy(password, settings);
       if (policyError) {
+        await recordBootstrapRejection(
+          ip,
+          'FAILURE',
+          'First-administrator bootstrap rejected: password failed server-side complexity policy.',
+          email
+        );
         res.status(400).json({ error: policyError });
-        return;
-      }
-
-      if (await db.getUserById(userId)) {
-        res.status(409).json({ error: `User ID ${userId} already exists.` });
-        return;
-      }
-      if (await db.getUserByEmail(email)) {
-        res.status(409).json({ error: `Email ${email} is already assigned to another account.` });
         return;
       }
 
@@ -459,22 +591,49 @@ async function startServer() {
       };
 
       const { saltHex, hashHex } = hashPassword(password);
-      await db.upsertUser(adminUser);
-      await db.upsertCredential({
-        userId: adminUser.id,
-        passwordHash: hashHex,
-        saltHex,
-        hashAlgorithm: HASH_ALGORITHM,
-        totpSecret: null,
-        totpEnrolled: false,
-        changedAt: now,
-      });
-      await db.markBootstrapped({
-        completed: true,
-        completedAt: now,
-        adminUserId: adminUser.id,
-        bootstrapSecretUsed: Boolean(getConfiguredBootstrapSecret()),
-      });
+      try {
+        await db.bootstrapFirstAdminAtomic(
+          adminUser,
+          {
+            userId: adminUser.id,
+            passwordHash: hashHex,
+            saltHex,
+            hashAlgorithm: HASH_ALGORITHM,
+            totpSecret: null,
+            totpEnrolled: false,
+            changedAt: now,
+          },
+          {
+            completed: true,
+            completedAt: now,
+            adminUserId: adminUser.id,
+            bootstrapSecretUsed: true,
+          }
+        );
+      } catch (err) {
+        if (err instanceof AlreadyBootstrappedError) {
+          await recordBootstrapRejection(
+            ip,
+            'BLOCKED',
+            'Concurrent or duplicate first-administrator bootstrap attempt rejected atomically.',
+            email
+          );
+          res.status(410).json({
+            error:
+              'Initial System Administrator bootstrap is permanently disabled. Additional administrators must be provisioned via System Administration -> User Management.',
+          });
+          return;
+        }
+        if (err instanceof Error && err.message.startsWith('DUPLICATE_ID:')) {
+          res.status(409).json({ error: `User ID ${userId} already exists.` });
+          return;
+        }
+        if (err instanceof Error && err.message.startsWith('DUPLICATE_EMAIL:')) {
+          res.status(409).json({ error: `Email ${email} is already assigned to another account.` });
+          return;
+        }
+        throw err;
+      }
 
       await db.addAuthEvent({
         eventType: 'BOOTSTRAP_COMPLETED',
@@ -485,7 +644,7 @@ async function startServer() {
         targetUserId: adminUser.id,
         targetIdentifier: adminUser.email,
         sourceIp: ip,
-        summary: `First System Administrator (${adminUser.id}) provisioned. Initial bootstrap route permanently disabled.`,
+        summary: `First System Administrator (${adminUser.id}) provisioned atomically using external bootstrap secret. Bootstrap route permanently disabled.`,
       });
       await db.addAudit({
         actorId: adminUser.id,
@@ -494,21 +653,22 @@ async function startServer() {
         action: 'FIRST_ADMIN_BOOTSTRAPPED',
         entityType: 'IAM',
         entityId: adminUser.id,
-        summary: `Provisioned initial System Administrator ${adminUser.name} (${adminUser.id}) and disabled bootstrap route.`,
+        summary: `Provisioned initial System Administrator ${adminUser.name} (${adminUser.id}) and permanently disabled bootstrap route.`,
       });
 
-      const session = await issueSession(adminUser, true);
+      const session = await issueSession(adminUser, !isMfaRequiredForUser(adminUser, settings), undefined, ip);
       res.status(201).json({
         token: session.token,
         user: adminUser,
         securitySettings: settings,
         bootstrapped: true,
+        sessionExpiresAt: new Date(session.expiresAt).toISOString(),
       });
     })
   );
 
   // ==========================================
-  // CREDENTIAL AUTHENTICATION, LOCKOUT & REAL RFC 6238 TOTP MFA (SECTION 25.3 & 25.4)
+  // CREDENTIAL AUTHENTICATION, LOCKOUT & ENCRYPTED RFC 6238 TOTP MFA (WORKSTREAM 2 & 4)
   // ==========================================
   app.post(
     '/api/auth/login',
@@ -602,6 +762,13 @@ async function startServer() {
           user.status = 'LOCKED';
           user.lockedUntil = new Date(Date.now() + settings.lockoutDurationMinutes * 60 * 1000).toISOString();
           await db.upsertUser(user);
+          await revokeUserSessionsAndLog(
+            user.id,
+            { id: user.id, name: user.name, role: user.role },
+            ip,
+            `Automatic account lockout after ${attempts} consecutive failed password attempts.`,
+            user.email
+          );
           await db.addAuthEvent({
             eventType: 'ACCOUNT_LOCKED',
             outcome: 'BLOCKED',
@@ -643,7 +810,8 @@ async function startServer() {
         return;
       }
 
-      // Real RFC 6238 TOTP MFA verification when an authenticator factor is enrolled
+      // Real RFC 6238 TOTP MFA verification with AES-256-GCM decrypted secret at rest
+      let mfaVerified = false;
       if (cred.totpEnrolled && cred.totpSecret) {
         if (!totpCode) {
           res.status(401).json({
@@ -652,7 +820,31 @@ async function startServer() {
           });
           return;
         }
-        if (!verifyTotpCode(cred.totpSecret, totpCode)) {
+        let decryptedTotpSecret: string;
+        try {
+          decryptedTotpSecret = decryptTotpSecret(cred.totpSecret, user.id);
+        } catch (err) {
+          await db.addAuthEvent({
+            eventType: 'MFA_DECRYPT_FAILED',
+            outcome: 'BLOCKED',
+            actorId: user.id,
+            actorName: user.name,
+            actorRole: user.role,
+            targetUserId: user.id,
+            targetIdentifier: user.email,
+            sourceIp: ip,
+            summary: 'MFA verification failed securely: TOTP encryption key missing/invalid or stored ciphertext failed authentication.',
+          });
+          res.status(503).json({
+            error:
+              err instanceof TotpEncryptionConfigError
+                ? err.message
+                : 'TOTP MFA verification unavailable due to encryption key configuration error.',
+          });
+          return;
+        }
+
+        if (!verifyTotpCode(decryptedTotpSecret, totpCode)) {
           await db.addAuthEvent({
             eventType: 'MFA_FAILED',
             outcome: 'FAILURE',
@@ -670,6 +862,7 @@ async function startServer() {
           });
           return;
         }
+        mfaVerified = true;
         await db.addAuthEvent({
           eventType: 'MFA_VERIFIED',
           outcome: 'SUCCESS',
@@ -691,7 +884,8 @@ async function startServer() {
       user.mfaEnabled = Boolean(cred.totpEnrolled);
       await db.upsertUser(user);
 
-      const session = await issueSession(user, true);
+      const mfaRequiredByPolicy = isMfaRequiredForUser(user, settings);
+      const session = await issueSession(user, cred.totpEnrolled ? mfaVerified : !mfaRequiredByPolicy, undefined, ip);
       await db.addAuthEvent({
         eventType: 'LOGIN_SUCCESS',
         outcome: 'SUCCESS',
@@ -713,18 +907,15 @@ async function startServer() {
         summary: `Authenticated as ${user.role} (${user.branch}).`,
       });
 
-      const mfaRecommendedByPolicy =
-        !cred.totpEnrolled &&
-        (settings.mfaPolicy === 'ALL_USERS' ||
-          (settings.mfaPolicy === 'PRIVILEGED_ROLES' &&
-            ['SYSTEM_ADMIN', 'CREDIT_MANAGER', 'REGIONAL_MANAGER', 'FINANCE_MANAGER', 'AUDITOR'].includes(user.role)));
+      const mfaEnrollmentRequired = mfaRequiredByPolicy && !cred.totpEnrolled;
 
       res.json({
         token: session.token,
         user,
         securitySettings: settings,
         mustChangePassword: Boolean(user.mustChangePassword),
-        mfaRecommendedByPolicy,
+        mfaRecommendedByPolicy: mfaEnrollmentRequired,
+        mfaEnrollmentRequired,
         sessionExpiresAt: new Date(session.expiresAt).toISOString(),
       });
     })
@@ -735,6 +926,7 @@ async function startServer() {
     requireAuth,
     asyncHandler(async (req: AuthedRequest, res) => {
       const user = req.user!;
+      const ip = getRequestIp(req);
       const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
       const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
 
@@ -770,6 +962,21 @@ async function startServer() {
       user.mustChangePassword = false;
       await db.upsertUser(user);
 
+      // Workstream 2.7: Revoke all existing sessions and rotate caller session token
+      const sessionsRevoked = await revokeUserSessionsAndLog(
+        user.id,
+        { id: user.id, name: user.name, role: user.role },
+        ip,
+        'Password changed by user; all prior sessions revoked.',
+        user.email
+      );
+      const rotatedSession = await issueSession(
+        user,
+        Boolean(req.session?.mfaVerified),
+        req.session?.originAdminUserId,
+        ip
+      );
+
       await db.addAuthEvent({
         eventType: 'PASSWORD_CHANGED',
         outcome: 'SUCCESS',
@@ -778,8 +985,8 @@ async function startServer() {
         actorRole: user.role,
         targetUserId: user.id,
         targetIdentifier: user.email,
-        sourceIp: getRequestIp(req),
-        summary: 'User changed own account password (hash replaced).',
+        sourceIp: ip,
+        summary: `User changed own account password (hash replaced; ${sessionsRevoked} prior session(s) revoked).`,
       });
       await db.addAudit({
         actorId: user.id,
@@ -788,14 +995,20 @@ async function startServer() {
         action: 'PASSWORD_CHANGED',
         entityType: 'SECURITY',
         entityId: user.id,
-        summary: `Account password updated by ${user.name}.`,
+        summary: `Account password updated by ${user.name}; existing sessions revoked and token rotated.`,
       });
 
-      res.json({ ok: true, user });
+      res.json({
+        ok: true,
+        user,
+        token: rotatedSession.token,
+        sessionExpiresAt: new Date(rotatedSession.expiresAt).toISOString(),
+        sessionsRevoked,
+      });
     })
   );
 
-  // IAM-CRED-004: Redeem single-use expiring password reset token
+  // IAM-CRED-004 + Workstream 3: Atomic single-use expiring password reset redemption
   app.post(
     '/api/auth/complete-password-reset',
     asyncHandler(async (req, res) => {
@@ -809,26 +1022,7 @@ async function startServer() {
         return;
       }
 
-      const user = await db.getUserByIdentifier(identifier);
-      const tokenHash = sha256Hex(resetToken);
-      const resetRecord = await db.getPasswordResetByTokenHash(tokenHash);
-
-      if (!user || !resetRecord || resetRecord.userId !== user.id) {
-        res.status(400).json({ error: 'Invalid password reset token or user identifier.' });
-        return;
-      }
-      if (resetRecord.usedAt) {
-        res.status(400).json({ error: 'This password reset token has already been used.' });
-        return;
-      }
-      if (new Date(resetRecord.expiresAt).getTime() < Date.now()) {
-        res.status(400).json({ error: 'This password reset token has expired. Request a new reset from System Administration.' });
-        return;
-      }
-      if (user.status === 'INACTIVE' || user.status === 'SUSPENDED' || user.status === 'ARCHIVED') {
-        res.status(403).json({ error: `Account is ${user.status.toLowerCase()} and cannot complete password reset.` });
-        return;
-      }
+      const UNIFORM_RESET_ERROR = 'Password reset token is invalid, expired, or has already been used.';
 
       const settings = await db.getSecuritySettings();
       const policyError = validatePasswordPolicy(newPassword, settings);
@@ -837,53 +1031,96 @@ async function startServer() {
         return;
       }
 
-      const existingCred = await db.getCredential(user.id);
-      const now = new Date().toISOString();
-      const { saltHex, hashHex } = hashPassword(newPassword);
-      await db.upsertCredential({
-        userId: user.id,
-        passwordHash: hashHex,
-        saltHex,
-        hashAlgorithm: HASH_ALGORITHM,
-        totpSecret: existingCred?.totpSecret ?? null,
-        totpEnrolled: Boolean(existingCred?.totpEnrolled),
-        changedAt: now,
-      });
+      const user = await db.getUserByIdentifier(identifier);
+      if (!user || user.status === 'INACTIVE' || user.status === 'SUSPENDED' || user.status === 'ARCHIVED') {
+        await db.addAuthEvent({
+          eventType: 'PASSWORD_RESET_COMPLETED',
+          outcome: 'BLOCKED',
+          actorId: user?.id || 'UNKNOWN',
+          actorName: user?.name || 'Unknown Caller',
+          actorRole: user?.role || 'UNKNOWN',
+          targetUserId: user?.id,
+          targetIdentifier: identifier,
+          sourceIp: ip,
+          summary: 'Rejected password reset completion attempt (invalid identifier or ineligible account status).',
+        });
+        res.status(400).json({ error: UNIFORM_RESET_ERROR });
+        return;
+      }
 
-      await db.markPasswordResetUsed(resetRecord.id);
-      user.status = 'ACTIVE';
-      user.failedLoginCount = 0;
-      user.lockedUntil = undefined;
-      user.mustChangePassword = false;
-      await db.upsertUser(user);
-      revokeUserSessions(user.id);
+      const tokenHash = sha256Hex(resetToken);
+      const nowIso = new Date().toISOString();
+      const { saltHex, hashHex } = hashPassword(newPassword);
+
+      let result: { resetRecord: { initiatedByName: string }; user: UserAccount; revokedSessions: number };
+      try {
+        result = await db.consumePasswordResetAtomic({
+          userId: user.id,
+          tokenHash,
+          nowIso,
+          passwordHash: hashHex,
+          saltHex,
+          hashAlgorithm: HASH_ALGORITHM,
+        });
+      } catch (err) {
+        if (err instanceof ResetTokenInvalidOrExpiredError) {
+          await db.addAuthEvent({
+            eventType: 'PASSWORD_RESET_COMPLETED',
+            outcome: 'FAILURE',
+            actorId: user.id,
+            actorName: user.name,
+            actorRole: user.role,
+            targetUserId: user.id,
+            targetIdentifier: user.email,
+            sourceIp: ip,
+            summary: 'Rejected password reset completion (token invalid, expired, or already redeemed).',
+          });
+          res.status(400).json({ error: UNIFORM_RESET_ERROR });
+          return;
+        }
+        throw err;
+      }
+
+      if (result.revokedSessions > 0) {
+        await db.addAuthEvent({
+          eventType: 'SESSION_REVOKED',
+          outcome: 'SUCCESS',
+          actorId: result.user.id,
+          actorName: result.user.name,
+          actorRole: result.user.role,
+          targetUserId: result.user.id,
+          targetIdentifier: result.user.email,
+          sourceIp: ip,
+          summary: `Revoked ${result.revokedSessions} existing session(s) upon password reset completion.`,
+        });
+      }
 
       await db.addAuthEvent({
         eventType: 'PASSWORD_RESET_COMPLETED',
         outcome: 'SUCCESS',
-        actorId: user.id,
-        actorName: user.name,
-        actorRole: user.role,
-        targetUserId: user.id,
-        targetIdentifier: user.email,
+        actorId: result.user.id,
+        actorName: result.user.name,
+        actorRole: result.user.role,
+        targetUserId: result.user.id,
+        targetIdentifier: result.user.email,
         sourceIp: ip,
-        summary: `Completed single-use password reset (initiated by ${resetRecord.initiatedByName}). Prior hash replaced.`,
+        summary: `Completed single-use password reset (initiated by ${result.resetRecord.initiatedByName}). Prior hash replaced and sessions revoked.`,
       });
       await db.addAudit({
-        actorId: user.id,
-        actorName: user.name,
-        actorRole: user.role,
+        actorId: result.user.id,
+        actorName: result.user.name,
+        actorRole: result.user.role,
         action: 'PASSWORD_RESET_COMPLETED',
         entityType: 'SECURITY',
-        entityId: user.id,
-        summary: `Completed single-use password reset for ${user.id}.`,
+        entityId: result.user.id,
+        summary: `Completed single-use password reset for ${result.user.id}.`,
       });
 
       res.json({ ok: true, message: 'Password updated successfully. You may now sign in with your new password.' });
     })
   );
 
-  // IAM-AUTH-003: Real RFC 6238 TOTP MFA Enrollment, Verification & Disable
+  // IAM-AUTH-003 + Workstream 2: AES-256-GCM Encrypted RFC 6238 TOTP MFA Enrollment, Verification & Disable
   app.post(
     '/api/auth/mfa/enroll',
     requireAuth,
@@ -895,7 +1132,20 @@ async function startServer() {
         return;
       }
       const secret = generateTotpSecret();
-      await db.updateTotp(user.id, secret, false);
+      let encryptedSecret: string;
+      try {
+        encryptedSecret = encryptTotpSecret(secret, user.id);
+      } catch (err) {
+        res.status(503).json({
+          error:
+            err instanceof TotpEncryptionConfigError
+              ? err.message
+              : 'TOTP enrollment unavailable: encryption key is not validly configured.',
+        });
+        return;
+      }
+
+      await db.updateTotp(user.id, encryptedSecret, false);
       const otpauthUri = buildOtpAuthUri(user.email, secret, 'LoanFAC LOS');
       res.json({
         secret,
@@ -913,13 +1163,39 @@ async function startServer() {
     requireAuth,
     asyncHandler(async (req: AuthedRequest, res) => {
       const user = req.user!;
+      const ip = getRequestIp(req);
       const totpCode = String(req.body?.totpCode || '').trim();
       const cred = await db.getCredential(user.id);
       if (!cred || !cred.totpSecret) {
         res.status(400).json({ error: 'No pending TOTP enrollment secret found. Start enrollment first.' });
         return;
       }
-      if (!verifyTotpCode(cred.totpSecret, totpCode)) {
+
+      let decryptedSecret: string;
+      try {
+        decryptedSecret = decryptTotpSecret(cred.totpSecret, user.id);
+      } catch (err) {
+        await db.addAuthEvent({
+          eventType: 'MFA_DECRYPT_FAILED',
+          outcome: 'BLOCKED',
+          actorId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          targetUserId: user.id,
+          targetIdentifier: user.email,
+          sourceIp: ip,
+          summary: 'TOTP enrollment verification failed securely due to encryption key or ciphertext authentication error.',
+        });
+        res.status(503).json({
+          error:
+            err instanceof TotpEncryptionConfigError
+              ? err.message
+              : 'TOTP enrollment verification unavailable due to encryption key configuration error.',
+        });
+        return;
+      }
+
+      if (!verifyTotpCode(decryptedSecret, totpCode)) {
         await db.addAuthEvent({
           eventType: 'MFA_FAILED',
           outcome: 'FAILURE',
@@ -928,7 +1204,7 @@ async function startServer() {
           actorRole: user.role,
           targetUserId: user.id,
           targetIdentifier: user.email,
-          sourceIp: getRequestIp(req),
+          sourceIp: ip,
           summary: 'TOTP enrollment confirmation rejected due to invalid 6-digit authenticator code.',
         });
         res.status(401).json({ error: 'Invalid 6-digit authenticator code. Verify your device clock and try again.' });
@@ -938,6 +1214,16 @@ async function startServer() {
       await db.updateTotp(user.id, cred.totpSecret, true);
       const updatedUser = (await db.getUserById(user.id))!;
 
+      // Revoke older pre-MFA sessions and issue a fresh MFA-verified session
+      await revokeUserSessionsAndLog(
+        user.id,
+        { id: user.id, name: user.name, role: user.role },
+        ip,
+        'TOTP MFA enrolled; pre-MFA sessions revoked.',
+        user.email
+      );
+      const nextSession = await issueSession(updatedUser, true, req.session?.originAdminUserId, ip);
+
       await db.addAuthEvent({
         eventType: 'MFA_ENROLLED',
         outcome: 'SUCCESS',
@@ -946,8 +1232,8 @@ async function startServer() {
         actorRole: user.role,
         targetUserId: user.id,
         targetIdentifier: user.email,
-        sourceIp: getRequestIp(req),
-        summary: 'Enrolled and verified RFC 6238 TOTP authenticator factor.',
+        sourceIp: ip,
+        summary: 'Enrolled and verified RFC 6238 TOTP authenticator factor (AES-256-GCM encrypted at rest).',
       });
       await db.addAudit({
         actorId: user.id,
@@ -959,7 +1245,12 @@ async function startServer() {
         summary: `Activated RFC 6238 TOTP MFA for ${user.name} (${user.id}).`,
       });
 
-      res.json({ ok: true, user: updatedUser });
+      res.json({
+        ok: true,
+        user: updatedUser,
+        token: nextSession.token,
+        sessionExpiresAt: new Date(nextSession.expiresAt).toISOString(),
+      });
     })
   );
 
@@ -968,6 +1259,15 @@ async function startServer() {
     requireAuth,
     asyncHandler(async (req: AuthedRequest, res) => {
       const user = req.user!;
+      const ip = getRequestIp(req);
+      const settings = await db.getSecuritySettings();
+      if (isMfaRequiredForUser(user, settings)) {
+        res.status(403).json({
+          error: `MFA cannot be disabled because active Security Settings (${settings.mfaPolicy}) mandate MFA for your role.`,
+        });
+        return;
+      }
+
       const reauthPassword = typeof req.body?.reauthPassword === 'string' ? req.body.reauthPassword : '';
       if (!(await verifyReauth(req, reauthPassword, 'Disable TOTP MFA'))) {
         res.status(401).json({ error: 'Re-authentication failed. Confirm your current password to disable MFA.' });
@@ -977,6 +1277,15 @@ async function startServer() {
       await db.updateTotp(user.id, null, false);
       const updatedUser = (await db.getUserById(user.id))!;
 
+      await revokeUserSessionsAndLog(
+        user.id,
+        { id: user.id, name: user.name, role: user.role },
+        ip,
+        'TOTP MFA disabled; existing sessions revoked and token rotated.',
+        user.email
+      );
+      const nextSession = await issueSession(updatedUser, true, req.session?.originAdminUserId, ip);
+
       await db.addAuthEvent({
         eventType: 'MFA_DISABLED',
         outcome: 'SUCCESS',
@@ -985,7 +1294,7 @@ async function startServer() {
         actorRole: user.role,
         targetUserId: user.id,
         targetIdentifier: user.email,
-        sourceIp: getRequestIp(req),
+        sourceIp: ip,
         summary: 'Disabled RFC 6238 TOTP MFA after password re-authentication.',
       });
       await db.addAudit({
@@ -998,20 +1307,26 @@ async function startServer() {
         summary: `Disabled TOTP MFA for ${user.name} (${user.id}).`,
       });
 
-      res.json({ ok: true, user: updatedUser });
+      res.json({
+        ok: true,
+        user: updatedUser,
+        token: nextSession.token,
+        sessionExpiresAt: new Date(nextSession.expiresAt).toISOString(),
+      });
     })
   );
 
-  // IAM-AUTH-005: Strictly gated local-test-only role simulation (disabled by default & blocked in production)
+  // IAM-AUTH-005 + Workstream 4.5: Strictly gated local-test-only role simulation (disabled in release builds)
   app.post(
     '/api/auth/switch-role',
     requireAuth,
     asyncHandler(async (req: AuthedRequest, res) => {
       const settings = await db.getSecuritySettings();
-      if (process.env.NODE_ENV === 'production' || !settings.allowTestRoleSimulation) {
+      if (isReleaseBuild() || !settings.allowTestRoleSimulation) {
         res.status(403).json({
-          error:
-            'Unrestricted role switching is disabled. Enable Local Test Role Simulation in System Administration -> Security Settings (local non-production only).',
+          error: isReleaseBuild()
+            ? 'Role simulation is permanently disabled in release/production builds.'
+            : 'Unrestricted role switching is disabled. Enable Local Test Role Simulation in System Administration -> Security Settings (local non-release builds only).',
         });
         return;
       }
@@ -1034,12 +1349,13 @@ async function startServer() {
       }
 
       if (req.session) {
-        sessions.delete(req.session.token);
+        await db.deleteSessionByTokenHash(req.session.tokenHash);
       }
       const nextSession = await issueSession(
         targetUser,
-        true,
-        targetUser.id === originAdminId ? undefined : originAdminId
+        Boolean(req.session?.mfaVerified),
+        targetUser.id === originAdminId ? undefined : originAdminId,
+        getRequestIp(req)
       );
 
       await db.addAuthEvent({
@@ -1068,6 +1384,7 @@ async function startServer() {
         user: targetUser,
         simulatingFromAdmin: targetUser.id !== originAdminId,
         originAdminUserId: targetUser.id !== originAdminId ? originAdminId : undefined,
+        sessionExpiresAt: new Date(nextSession.expiresAt).toISOString(),
       });
     })
   );
@@ -1077,7 +1394,9 @@ async function startServer() {
     requireAuth,
     asyncHandler(async (req: AuthedRequest, res) => {
       const user = req.user!;
-      if (req.session) sessions.delete(req.session.token);
+      if (req.session) {
+        await db.deleteSessionByTokenHash(req.session.tokenHash);
+      }
       await db.addAuthEvent({
         eventType: 'LOGOUT',
         outcome: 'SUCCESS',
@@ -1099,7 +1418,7 @@ async function startServer() {
     asyncHandler(async (req: AuthedRequest, res) => {
       const settings = await db.getSecuritySettings();
       const canSimulate =
-        process.env.NODE_ENV !== 'production' &&
+        !isReleaseBuild() &&
         settings.allowTestRoleSimulation &&
         Boolean(req.user?.role === 'SYSTEM_ADMIN' || req.session?.originAdminUserId);
       const simulationUsers = canSimulate
@@ -1114,12 +1433,17 @@ async function startServer() {
               isSynthetic: u.isSynthetic,
             }))
         : [];
+      const mfaEnrollmentRequired =
+        isMfaRequiredForUser(req.user!, settings) && (!req.user!.mfaEnrolled || !req.session?.mfaVerified);
       res.json({
         user: req.user,
         securitySettings: settings,
         simulatingFromAdmin: Boolean(req.session?.originAdminUserId),
         originAdminUserId: req.session?.originAdminUserId,
         simulationUsers,
+        mfaEnrollmentRequired,
+        releaseBuild: isReleaseBuild(),
+        totpEncryptionKeyConfigured: isTotpEncryptionKeyConfigured(),
         sessionExpiresAt: req.session ? new Date(req.session.expiresAt).toISOString() : undefined,
       });
     })
@@ -1272,6 +1596,10 @@ async function startServer() {
     requireAuth,
     asyncHandler(async (req: AuthedRequest, res) => {
       const user = req.user!;
+      if (user.role === 'DSA_CONNECTOR') {
+        res.status(403).json({ error: 'External DSA/Connector accounts are not authorised to export MIS reports.' });
+        return;
+      }
       const allApps = await db.getApplications();
       const scopedApps = allApps
         .filter((a) => canAccessApplication(user, a))
@@ -1383,7 +1711,7 @@ async function startServer() {
       );
 
       const newLead: Lead = {
-        id: `LD-2026-${String(1001 + existingLeads.length).padStart(4, '0')}`,
+        id: `LD-2026-${String(1001 + existingLeads.length).padStart(4, '0')}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
         customerName,
         mobile,
         email,
@@ -1433,6 +1761,12 @@ async function startServer() {
     blockReadOnlyAuditor,
     asyncHandler(async (req: AuthedRequest, res) => {
       const user = req.user!;
+      if (!['SYSTEM_ADMIN', 'BRANCH_MANAGER', 'REGIONAL_MANAGER', 'OPERATIONS_MANAGER'].includes(user.role)) {
+        res.status(403).json({
+          error: 'Only Branch Manager, Regional Manager, Operations Manager, or System Administrator can reassign leads.',
+        });
+        return;
+      }
       const lead = await db.getLeadById(req.params.id);
       if (!lead || !canAccessLead(user, lead)) {
         res.status(404).json({ error: 'Lead not found or outside your scope.' });
@@ -2930,6 +3264,22 @@ async function startServer() {
     blockReadOnlyAuditor,
     asyncHandler(async (req: AuthedRequest, res) => {
       const user = req.user!;
+      if (
+        ![
+          'OPERATIONS_EXECUTIVE',
+          'OPERATIONS_MANAGER',
+          'LEGAL_EXECUTIVE',
+          'CREDIT_MANAGER',
+          'DISBURSEMENT_EXECUTIVE',
+          'FINANCE_MANAGER',
+          'REGIONAL_MANAGER',
+        ].includes(user.role)
+      ) {
+        res.status(403).json({
+          error: 'Your role is not authorised to update sanction conditions.',
+        });
+        return;
+      }
       const record = await db.getApplicationById(req.params.id);
       if (!record || !record.sanction || !canAccessApplication(user, record)) {
         res.status(404).json({ error: 'Sanction record not found or outside your scope.' });
@@ -3145,13 +3495,19 @@ async function startServer() {
     })
   );
 
-  // Workflow Stage / Status Transition
+  // Workflow Stage / Status Transition (RBAC-enforced; cannot bypass dedicated approval/sanction/disbursement gates)
   app.post(
     '/api/applications/:id/workflow',
     requireAuth,
     blockReadOnlyAuditor,
     asyncHandler(async (req: AuthedRequest, res) => {
       const user = req.user!;
+      if (user.role === 'DSA_CONNECTOR' || user.role === 'SYSTEM_ADMIN') {
+        res.status(403).json({
+          error: 'Segregation of Duties: External DSA/Connector and System Administrator roles cannot execute application workflow transitions.',
+        });
+        return;
+      }
       const record = await db.getApplicationById(req.params.id);
       if (!record || !canAccessApplication(user, record)) {
         res.status(404).json({ error: 'Application not found.' });
@@ -3161,8 +3517,14 @@ async function startServer() {
       const toStatus = req.body?.toStatus as ApplicationStatus;
       const stageId = Number(req.body?.stageId || record.currentStage) as WorkflowStageId;
       const reason = String(req.body?.reason || '').trim();
-      if (!toStatus || !reason) {
-        res.status(400).json({ error: 'Target status and transition reason are mandatory.' });
+      if (!toStatus || !VALID_APPLICATION_STATUSES.includes(toStatus) || !reason) {
+        res.status(400).json({ error: 'Valid target status and transition reason are mandatory.' });
+        return;
+      }
+      if (RESTRICTED_WORKFLOW_JUMP_STATUSES.includes(toStatus)) {
+        res.status(403).json({
+          error: `Cannot transition directly to ${toStatus} via generic workflow API; use the dedicated approval, sanction, or disbursement endpoint with maker-checker controls.`,
+        });
         return;
       }
 
@@ -3514,14 +3876,45 @@ async function startServer() {
   app.get(
     '/api/governance',
     requireAuth,
-    asyncHandler(async (_req: AuthedRequest, res) => {
-      const [policies, openDecisions, users, auditEvents, securitySettings] = await Promise.all([
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const actor = req.user!;
+      const [policies, openDecisions, securitySettings] = await Promise.all([
         db.getPolicies(),
         db.getOpenDecisions(),
-        db.getUsers(),
-        db.getAuditEvents(150),
         db.getSecuritySettings(),
       ]);
+
+      const isAdminOrAuditor = actor.role === 'SYSTEM_ADMIN' || actor.role === 'AUDITOR';
+      const isManager = [
+        'BRANCH_MANAGER',
+        'REGIONAL_MANAGER',
+        'OPERATIONS_MANAGER',
+        'CREDIT_MANAGER',
+        'FINANCE_MANAGER',
+      ].includes(actor.role);
+
+      const [users, auditEvents] = await Promise.all([
+        isAdminOrAuditor
+          ? db.getUsers()
+          : isManager
+            ? db.getUsers().then((list) =>
+                list.map((u) => ({
+                  id: u.id,
+                  name: u.name,
+                  email: u.email,
+                  role: u.role,
+                  branch: u.branch,
+                  region: u.region,
+                  products: u.products,
+                  status: u.status,
+                  mfaEnabled: u.mfaEnabled,
+                  approvalLimitLakhs: u.approvalLimitLakhs,
+                }))
+              )
+            : Promise.resolve([]),
+        isAdminOrAuditor ? db.getAuditEvents(150) : isManager ? db.getAuditEvents(50) : Promise.resolve([]),
+      ]);
+
       res.json({
         policies,
         openDecisions,
@@ -3837,7 +4230,7 @@ async function startServer() {
     })
   );
 
-  // IAM-USER-002..008: Edit profile, org mapping, RBAC role, lifecycle status, Last Active Admin protection
+  // IAM-USER-002..008: Edit profile, org mapping, RBAC role, lifecycle status, atomic Last Active Admin protection
   app.patch(
     '/api/iam/users/:id',
     requireAuth,
@@ -3849,8 +4242,8 @@ async function startServer() {
         return;
       }
 
-      const target = await db.getUserById(req.params.id);
-      if (!target) {
+      const existingTarget = await db.getUserById(req.params.id);
+      if (!existingTarget) {
         res.status(404).json({ error: 'User account not found.' });
         return;
       }
@@ -3859,32 +4252,18 @@ async function startServer() {
       const nextStatus: UserAccountStatus =
         typeof body.status === 'string' && VALID_USER_STATUSES.includes(body.status as UserAccountStatus)
           ? (body.status as UserAccountStatus)
-          : target.status;
+          : existingTarget.status;
       const nextRole: UserRole =
         typeof body.role === 'string' && VALID_ROLES.includes(body.role as UserRole)
           ? (body.role as UserRole)
-          : target.role;
-
-      // IAM-USER-008: Last Active System Administrator Protection
-      const targetIsActiveAdmin = target.role === 'SYSTEM_ADMIN' && target.status === 'ACTIVE';
-      const wouldRemoveActiveAdmin = nextRole !== 'SYSTEM_ADMIN' || nextStatus !== 'ACTIVE';
-      if (targetIsActiveAdmin && wouldRemoveActiveAdmin) {
-        const activeAdmins = await db.countActiveSystemAdmins();
-        if (activeAdmins <= 1) {
-          res.status(409).json({
-            error:
-              'Blocked by Last Active System Administrator Protection (IAM-USER-008): establish another active System Administrator before deactivating, suspending, archiving, locking, or demoting this account.',
-          });
-          return;
-        }
-      }
+          : existingTarget.role;
 
       // IAM-AUTH-004: Re-authentication required for privileged role changes
       const isPrivilegedRoleChange =
-        nextRole !== target.role && (nextRole === 'SYSTEM_ADMIN' || target.role === 'SYSTEM_ADMIN');
+        nextRole !== existingTarget.role && (nextRole === 'SYSTEM_ADMIN' || existingTarget.role === 'SYSTEM_ADMIN');
       if (isPrivilegedRoleChange) {
         const reauthPassword = typeof body.reauthPassword === 'string' ? body.reauthPassword : '';
-        if (!(await verifyReauth(req, reauthPassword, `Change privileged role of ${target.id} to ${nextRole}`))) {
+        if (!(await verifyReauth(req, reauthPassword, `Change privileged role of ${existingTarget.id} to ${nextRole}`))) {
           res.status(401).json({
             error: 'Re-authentication required: confirm your current password to grant or revoke the System Administrator role.',
           });
@@ -3892,46 +4271,65 @@ async function startServer() {
         }
       }
 
-      const before = `Role: ${target.role}, Status: ${target.status}, Branch: ${target.branch}, Region: ${target.region}`;
+      const before = `Role: ${existingTarget.role}, Status: ${existingTarget.status}, Branch: ${existingTarget.branch}, Region: ${existingTarget.region}`;
+      const wasLocked = existingTarget.status === 'LOCKED';
 
-      if (typeof body.name === 'string' && body.name.trim().length >= 2) target.name = body.name.trim();
-      if (typeof body.email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email.trim())) {
-        const normalizedEmail = body.email.trim().toLowerCase();
-        const existingEmailUser = await db.getUserByEmail(normalizedEmail);
-        if (existingEmailUser && existingEmailUser.id !== target.id) {
-          res.status(409).json({ error: `Email ${normalizedEmail} is already assigned to ${existingEmailUser.id}.` });
+      let result: { previous: UserAccount; updated: UserAccount; revokedSessions: number };
+      try {
+        result = await db.updateUserAccountAtomic(req.params.id, (target) => {
+          if (typeof body.name === 'string' && body.name.trim().length >= 2) target.name = body.name.trim();
+          if (typeof body.email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email.trim())) {
+            target.email = body.email.trim().toLowerCase();
+          }
+          if (typeof body.employeeId === 'string') target.employeeId = body.employeeId.trim() || undefined;
+          if (typeof body.phone === 'string') target.phone = body.phone.trim() || undefined;
+          if (
+            typeof body.employmentStatus === 'string' &&
+            ['ACTIVE_EMPLOYEE', 'CONTRACTOR', 'EXTERNAL_DSA'].includes(body.employmentStatus)
+          ) {
+            target.employmentStatus = body.employmentStatus as EmploymentStatus;
+          }
+          if (typeof body.location === 'string') target.location = body.location.trim() || undefined;
+          if (typeof body.businessUnit === 'string') target.businessUnit = body.businessUnit.trim() || undefined;
+          if (typeof body.reportingManager === 'string') target.reportingManager = body.reportingManager.trim() || undefined;
+          if (typeof body.branch === 'string' && body.branch.trim()) target.branch = body.branch.trim();
+          if (typeof body.region === 'string' && body.region.trim()) target.region = body.region.trim();
+          if (Array.isArray(body.products)) {
+            const filtered = body.products.filter((p: unknown) => ALL_LOAN_PRODUCTS.includes(p as LoanProduct)) as LoanProduct[];
+            if (filtered.length > 0) target.products = filtered;
+          }
+          if (typeof body.approvalLimitLakhs === 'number' && body.approvalLimitLakhs >= 0) {
+            target.approvalLimitLakhs = nextRole === 'SYSTEM_ADMIN' || nextRole === 'AUDITOR' ? 0 : body.approvalLimitLakhs;
+          }
+          if (typeof body.dsaCode === 'string') {
+            target.dsaCode = nextRole === 'DSA_CONNECTOR' ? body.dsaCode.trim() || undefined : undefined;
+          }
+          target.role = nextRole;
+          target.status = nextStatus;
+          if (nextStatus === 'ACTIVE' && wasLocked) {
+            target.failedLoginCount = 0;
+            target.lockedUntil = undefined;
+          }
+          return target;
+        });
+      } catch (err) {
+        if (err instanceof LastSystemAdminError) {
+          res.status(409).json({ error: err.message });
           return;
         }
-        target.email = normalizedEmail;
-      }
-      if (typeof body.employeeId === 'string') target.employeeId = body.employeeId.trim() || undefined;
-      if (typeof body.phone === 'string') target.phone = body.phone.trim() || undefined;
-      if (typeof body.employmentStatus === 'string' && ['ACTIVE_EMPLOYEE', 'CONTRACTOR', 'EXTERNAL_DSA'].includes(body.employmentStatus)) {
-        target.employmentStatus = body.employmentStatus as EmploymentStatus;
-      }
-      if (typeof body.location === 'string') target.location = body.location.trim() || undefined;
-      if (typeof body.businessUnit === 'string') target.businessUnit = body.businessUnit.trim() || undefined;
-      if (typeof body.reportingManager === 'string') target.reportingManager = body.reportingManager.trim() || undefined;
-      if (typeof body.branch === 'string' && body.branch.trim()) target.branch = body.branch.trim();
-      if (typeof body.region === 'string' && body.region.trim()) target.region = body.region.trim();
-      if (Array.isArray(body.products)) {
-        const filtered = body.products.filter((p: unknown) => ALL_LOAN_PRODUCTS.includes(p as LoanProduct)) as LoanProduct[];
-        if (filtered.length > 0) target.products = filtered;
-      }
-      if (typeof body.approvalLimitLakhs === 'number' && body.approvalLimitLakhs >= 0) {
-        target.approvalLimitLakhs = nextRole === 'SYSTEM_ADMIN' || nextRole === 'AUDITOR' ? 0 : body.approvalLimitLakhs;
-      }
-      if (typeof body.dsaCode === 'string') {
-        target.dsaCode = nextRole === 'DSA_CONNECTOR' ? body.dsaCode.trim() || undefined : undefined;
+        if (err instanceof Error && err.message.startsWith('DUPLICATE_EMAIL:')) {
+          res.status(409).json({ error: `Email ${err.message.slice('DUPLICATE_EMAIL:'.length)} is already assigned to another account.` });
+          return;
+        }
+        if (err instanceof Error && err.message === 'USER_NOT_FOUND') {
+          res.status(404).json({ error: 'User account not found.' });
+          return;
+        }
+        throw err;
       }
 
-      const wasLocked = target.status === 'LOCKED';
-      target.role = nextRole;
-      target.status = nextStatus;
-
+      const target = result.updated;
       if (nextStatus === 'ACTIVE' && wasLocked) {
-        target.failedLoginCount = 0;
-        target.lockedUntil = undefined;
         await db.addAuthEvent({
           eventType: 'ACCOUNT_UNLOCKED',
           outcome: 'SUCCESS',
@@ -3944,12 +4342,20 @@ async function startServer() {
           summary: `Account ${target.id} unlocked by System Administrator ${actor.name}.`,
         });
       }
-
-      if (target.status !== 'ACTIVE') {
-        revokeUserSessions(target.id);
+      if (result.revokedSessions > 0) {
+        await db.addAuthEvent({
+          eventType: 'SESSION_REVOKED',
+          outcome: 'SUCCESS',
+          actorId: actor.id,
+          actorName: actor.name,
+          actorRole: actor.role,
+          targetUserId: target.id,
+          targetIdentifier: target.email,
+          sourceIp: getRequestIp(req),
+          summary: `Revoked ${result.revokedSessions} session(s) for ${target.id} following status/role change.`,
+        });
       }
 
-      await db.upsertUser(target);
       await db.addAudit({
         actorId: actor.id,
         actorName: actor.name,
@@ -3962,17 +4368,18 @@ async function startServer() {
         after: `Role: ${target.role}, Status: ${target.status}, Branch: ${target.branch}, Region: ${target.region}`,
       });
 
-      res.json({ user: target });
+      res.json({ user: target, sessionsRevoked: result.revokedSessions });
     })
   );
 
-  // IAM-CRED-004 & IAM-USER-006: Initiate expiring single-use password reset (requires admin re-auth)
+  // IAM-CRED-004 & Workstream 3: Initiate expiring single-use password reset (requires admin re-auth, revokes sessions, local-only label)
   app.post(
     '/api/iam/users/:id/password-reset',
     requireAuth,
     blockReadOnlyAuditor,
     asyncHandler(async (req: AuthedRequest, res) => {
       const actor = req.user!;
+      const ip = getRequestIp(req);
       if (actor.role !== 'SYSTEM_ADMIN') {
         res.status(403).json({ error: 'Only System Administrator can initiate user password resets.' });
         return;
@@ -4020,6 +4427,15 @@ async function startServer() {
       target.mustChangePassword = true;
       await db.upsertUser(target);
 
+      // Workstream 2.7: Revoke target user's active sessions immediately upon password reset initiation
+      const sessionsRevoked = await revokeUserSessionsAndLog(
+        target.id,
+        { id: actor.id, name: actor.name, role: actor.role },
+        ip,
+        `Password reset initiated by System Administrator ${actor.id}.`,
+        target.email
+      );
+
       await db.addAuthEvent({
         eventType: 'PASSWORD_RESET_INITIATED',
         outcome: 'SUCCESS',
@@ -4028,8 +4444,8 @@ async function startServer() {
         actorRole: actor.role,
         targetUserId: target.id,
         targetIdentifier: target.email,
-        sourceIp: getRequestIp(req),
-        summary: `Issued single-use expiring password reset (${expiryMinutes} min TTL) for ${target.id}. Token value excluded from logs.`,
+        sourceIp: ip,
+        summary: `Issued single-use expiring password reset (${expiryMinutes} min TTL) for ${target.id}. Token value excluded from logs; ${sessionsRevoked} active session(s) revoked.`,
       });
       await db.addAudit({
         actorId: actor.id,
@@ -4048,6 +4464,10 @@ async function startServer() {
         resetToken: rawToken,
         expiresAt,
         expiryMinutes,
+        sessionsRevoked,
+        deliveryChannel: 'LOCAL_DEV_ONLY',
+        localOnlyNotice:
+          'DEVELOPMENT ONLY — Local development delivery only. Production deployments must deliver reset links via an approved out-of-band secure channel and never return reset tokens in API responses.',
       });
     })
   );
@@ -4062,7 +4482,12 @@ async function startServer() {
         return;
       }
       const settings = await db.getSecuritySettings();
-      res.json({ settings, isProduction: process.env.NODE_ENV === 'production' });
+      res.json({
+        settings,
+        isProduction: isReleaseBuild(),
+        releaseBuild: isReleaseBuild(),
+        totpEncryptionKeyConfigured: isTotpEncryptionKeyConfigured(),
+      });
     })
   );
 
@@ -4087,6 +4512,20 @@ async function startServer() {
       }
 
       const current = await db.getSecuritySettings();
+      const requestedMfaPolicy: SecuritySettings['mfaPolicy'] = ['OPTIONAL', 'PRIVILEGED_ROLES', 'ALL_USERS'].includes(
+        body.mfaPolicy
+      )
+        ? body.mfaPolicy
+        : current.mfaPolicy;
+
+      if (requestedMfaPolicy !== 'OPTIONAL' && !isTotpEncryptionKeyConfigured()) {
+        res.status(400).json({
+          error:
+            'Cannot enforce mandatory MFA policy until LOS_TOTP_ENCRYPTION_KEY is validly configured in the external environment.',
+        });
+        return;
+      }
+
       const before = `MinLen:${current.minPasswordLength}, MFA:${current.mfaPolicy}, MaxFail:${current.maxFailedLoginAttempts}, LockMin:${current.lockoutDurationMinutes}, SessionMin:${current.sessionDurationMinutes}, RoleSim:${current.allowTestRoleSimulation}`;
 
       const next: SecuritySettings = {
@@ -4101,9 +4540,7 @@ async function startServer() {
           typeof body.requireSpecialChar === 'boolean' ? body.requireSpecialChar : current.requireSpecialChar,
         rejectCommonPasswords:
           typeof body.rejectCommonPasswords === 'boolean' ? body.rejectCommonPasswords : current.rejectCommonPasswords,
-        mfaPolicy: ['OPTIONAL', 'PRIVILEGED_ROLES', 'ALL_USERS'].includes(body.mfaPolicy)
-          ? body.mfaPolicy
-          : current.mfaPolicy,
+        mfaPolicy: requestedMfaPolicy,
         maxFailedLoginAttempts:
           typeof body.maxFailedLoginAttempts === 'number'
             ? Math.max(3, Math.min(15, Math.round(body.maxFailedLoginAttempts)))
@@ -4120,12 +4557,11 @@ async function startServer() {
           typeof body.passwordResetExpiryMinutes === 'number'
             ? Math.max(5, Math.min(120, Math.round(body.passwordResetExpiryMinutes)))
             : current.passwordResetExpiryMinutes,
-        allowTestRoleSimulation:
-          process.env.NODE_ENV === 'production'
-            ? false
-            : typeof body.allowTestRoleSimulation === 'boolean'
-              ? body.allowTestRoleSimulation
-              : current.allowTestRoleSimulation,
+        allowTestRoleSimulation: isReleaseBuild()
+          ? false
+          : typeof body.allowTestRoleSimulation === 'boolean'
+            ? body.allowTestRoleSimulation
+            : current.allowTestRoleSimulation,
         updatedAt: new Date().toISOString(),
         updatedBy: `${actor.name} (${actor.id})`,
       };
@@ -4349,6 +4785,42 @@ async function startServer() {
   );
 
   app.post(
+    '/api/admin/restore',
+    requireAuth,
+    blockReadOnlyAuditor,
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const actor = req.user!;
+      if (actor.role !== 'SYSTEM_ADMIN') {
+        res.status(403).json({ error: 'Only System Administrator can restore local database backups.' });
+        return;
+      }
+      const reauthPassword = typeof req.body?.reauthPassword === 'string' ? req.body.reauthPassword : '';
+      if (!(await verifyReauth(req, reauthPassword, 'Restore local logical backup snapshot'))) {
+        res.status(401).json({
+          error: 'Re-authentication failed. Confirm your password before restoring a database backup snapshot.',
+        });
+        return;
+      }
+      const snapshot = req.body?.snapshot ?? req.body;
+      try {
+        const result = await db.restoreLogicalBackup(snapshot);
+        await db.addAudit({
+          actorId: actor.id,
+          actorName: actor.name,
+          actorRole: actor.role,
+          action: 'LOCAL_BACKUP_RESTORED',
+          entityType: 'BACKUP',
+          entityId: result.checksumVerified.slice(0, 12),
+          summary: `Restored logical backup snapshot (${result.applicationsRestored} applications, ${result.leadsRestored} leads, ${result.policiesRestored} policies). IAM credentials and bootstrap lock preserved.`,
+        });
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to restore backup snapshot.' });
+      }
+    })
+  );
+
+  app.post(
     '/api/admin/reset-synthetic',
     requireAuth,
     blockReadOnlyAuditor,
@@ -4381,6 +4853,13 @@ async function startServer() {
     })
   );
 
+  return app;
+}
+
+export async function startServer() {
+  await defaultDb.ensureReady();
+  const app = createApp(defaultDb);
+
   // Vite or static production serving
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
@@ -4408,7 +4887,17 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start LoanFAC LOS server:', err);
-  process.exit(1);
-});
+const isDirectEntry = (() => {
+  try {
+    return path.resolve(process.argv[1] || '') === path.resolve(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+
+if (isDirectEntry) {
+  startServer().catch((err) => {
+    console.error('Failed to start LoanFAC LOS server:', err);
+    process.exit(1);
+  });
+}

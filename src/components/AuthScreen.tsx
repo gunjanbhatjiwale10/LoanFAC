@@ -9,7 +9,11 @@ interface AuthScreenProps {
     token: string,
     user: UserAccount,
     securitySettings: SecuritySettings,
-    meta?: { mustChangePassword?: boolean; mfaRecommendedByPolicy?: boolean }
+    meta?: {
+      mustChangePassword?: boolean;
+      mfaRecommendedByPolicy?: boolean;
+      mfaEnrollmentRequired?: boolean;
+    }
   ) => void;
   onBootstrapCompleted: () => Promise<void>;
 }
@@ -95,6 +99,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         securitySettings: SecuritySettings;
         mustChangePassword?: boolean;
         mfaRecommendedByPolicy?: boolean;
+        mfaEnrollmentRequired?: boolean;
       }>('/api/auth/login', {
         method: 'POST',
         body: {
@@ -107,6 +112,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       onAuthenticated(res.token, res.user, res.securitySettings, {
         mustChangePassword: res.mustChangePassword,
         mfaRecommendedByPolicy: res.mfaRecommendedByPolicy,
+        mfaEnrollmentRequired: res.mfaEnrollmentRequired,
       });
     } catch (err) {
       if (err instanceof ApiError && err.data && typeof err.data === 'object' && 'mfaRequired' in err.data) {
@@ -175,22 +181,38 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               additional accounts are managed inside System Administration.
             </div>
 
-            <form onSubmit={handleBootstrapSubmit} className="space-y-4">
-              {bootstrapStatus.bootstrapSecretRequired && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                    One-Time Bootstrap Secret (from LOS_BOOTSTRAP_SECRET)
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    value={bootSecret}
-                    onChange={(e) => setBootSecret(e.target.value)}
-                    placeholder="Enter externally supplied bootstrap secret"
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
-                  />
+            {!bootstrapStatus.bootstrapSecretConfigured && (
+              <div className="mb-5 p-4 bg-red-50 border border-red-200 rounded-md text-xs text-red-900 space-y-2">
+                <div className="font-semibold">
+                  Bootstrap Blocked — Mandatory LOS_BOOTSTRAP_SECRET Not Configured
                 </div>
-              )}
+                <p>
+                  {bootstrapStatus.bootstrapConfigError ||
+                    'LOS_BOOTSTRAP_SECRET must be set to a non-placeholder value of at least 16 characters outside the source repository before provisioning the first System Administrator.'}
+                </p>
+                <div className="p-2.5 bg-white border border-red-200 rounded font-mono text-[11px] text-slate-800 space-y-1 overflow-x-auto">
+                  <div># Generate a strong local bootstrap secret (do not commit .env):</div>
+                  <div>node -e &quot;console.log(require(&apos;crypto&apos;).randomBytes(24).toString(&apos;hex&apos;))&quot;</div>
+                  <div># Set LOS_BOOTSTRAP_SECRET=&lt;generated&gt; in .env and restart the local server</div>
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleBootstrapSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Mandatory One-Time Bootstrap Secret (from LOS_BOOTSTRAP_SECRET) *
+                </label>
+                <input
+                  type="password"
+                  required
+                  disabled={!bootstrapStatus.bootstrapSecretConfigured}
+                  value={bootSecret}
+                  onChange={(e) => setBootSecret(e.target.value)}
+                  placeholder="Enter externally supplied LOS_BOOTSTRAP_SECRET"
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-100"
+                />
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -307,7 +329,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
               <button
                 type="submit"
-                disabled={loading}
+                disabled={loading || !bootstrapStatus.bootstrapSecretConfigured}
                 className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors disabled:opacity-50"
               >
                 <UserPlus className="w-4 h-4" />

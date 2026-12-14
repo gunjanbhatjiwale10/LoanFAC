@@ -9,7 +9,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "admin:recover": "tsx scripts/recover-admin.ts",
+    "test": "node --import tsx --test tests/m2-security.test.ts tests/m2-regression.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

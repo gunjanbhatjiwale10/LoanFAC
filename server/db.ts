@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { fileURLToPath } from 'url';
 import { DatabaseSync } from 'node:sqlite';
 import { Pool } from 'pg';
 import type {
@@ -54,13 +55,71 @@ export interface PasswordResetRecord {
   createdAt: string;
 }
 
+export interface SessionDbRecord {
+  tokenHash: string;
+  userId: string;
+  originAdminUserId?: string;
+  mfaVerified: boolean;
+  createdAt: string;
+  expiresAt: string;
+  sourceIp?: string;
+}
+
+export interface SchemaMigrationRecord {
+  id: string;
+  description: string;
+  appliedAt: string;
+}
+
+export interface LogicalBackupSnapshot {
+  schemaVersion: string;
+  exportedAt: string;
+  dbEngine: 'postgres' | 'sqlite';
+  secretsExcluded: true;
+  counts: Record<string, number>;
+  data: {
+    policyRules: ProductPolicyRule[];
+    users: UserAccount[];
+    leads: Lead[];
+    applications: LoanApplication[];
+    openDecisions: OpenDecisionItem[];
+    releaseGates: ReleaseGateItem[];
+    securitySettings: SecuritySettings;
+    auditEvents: AuditEvent[];
+  };
+  sha256Checksum: string;
+}
+
+export class AlreadyBootstrappedError extends Error {
+  constructor(message = 'Initial System Administrator bootstrap has already been completed and is permanently disabled.') {
+    super(message);
+    this.name = 'AlreadyBootstrappedError';
+  }
+}
+
+export class ResetTokenInvalidOrExpiredError extends Error {
+  constructor(message = 'Password reset token is invalid, expired, or has already been used.') {
+    super(message);
+    this.name = 'ResetTokenInvalidOrExpiredError';
+  }
+}
+
+export class LastSystemAdminError extends Error {
+  constructor(
+    message = 'Blocked by Last Active System Administrator Protection (IAM-USER-008): establish another active System Administrator before deactivating, suspending, archiving, locking, or demoting this account.'
+  ) {
+    super(message);
+    this.name = 'LastSystemAdminError';
+  }
+}
+
 export const DEFAULT_SECURITY_SETTINGS: SecuritySettings = {
   minPasswordLength: 10,
   requireUppercase: true,
   requireNumber: true,
   requireSpecialChar: true,
   rejectCommonPasswords: true,
-  mfaPolicy: 'PRIVILEGED_ROLES',
+  mfaPolicy: 'OPTIONAL',
   maxFailedLoginAttempts: 5,
   lockoutDurationMinutes: 15,
   sessionDurationMinutes: 480,
@@ -119,22 +178,50 @@ export const ZERO_COST_TOOL_REGISTER: ZeroCostToolItem[] = [
   },
 ];
 
-type SqlParam = string | number | null;
+export type SqlParam = string | number | null;
 
-interface SqlDriver {
+export interface SqlRunResult {
+  changes: number;
+}
+
+export interface SqlExecutor {
   kind: 'postgres' | 'sqlite';
   exec(sql: string): Promise<void>;
   all<T = Record<string, unknown>>(sql: string, params?: SqlParam[]): Promise<T[]>;
   get<T = Record<string, unknown>>(sql: string, params?: SqlParam[]): Promise<T | undefined>;
-  run(sql: string, params?: SqlParam[]): Promise<void>;
+  run(sql: string, params?: SqlParam[]): Promise<SqlRunResult>;
 }
 
-function toPostgresPlaceholders(sql: string): string {
+export interface SqlDriver extends SqlExecutor {
+  transaction<T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T>;
+  close(): Promise<void>;
+}
+
+export function toPostgresPlaceholders(sql: string): string {
   let idx = 0;
-  return sql.replace(/\?/g, () => `$${++idx}`);
+  let inSingleQuote = false;
+  let out = '';
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === "'") {
+      out += ch;
+      if (inSingleQuote && sql[i + 1] === "'") {
+        // Escaped single quote inside SQL literal
+        out += "'";
+        i++;
+      } else {
+        inSingleQuote = !inSingleQuote;
+      }
+    } else if (ch === '?' && !inSingleQuote) {
+      out += `$${++idx}`;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
 }
 
-function resolveSqlitePath(databaseUrl?: string): string {
+export function resolveSqlitePath(databaseUrl?: string): string {
   const defaultPath = path.resolve(process.cwd(), 'data', 'loanfac.sqlite');
   if (!databaseUrl || !databaseUrl.trim()) {
     return defaultPath;
@@ -153,8 +240,8 @@ function resolveSqlitePath(databaseUrl?: string): string {
   return path.isAbsolute(stripped) ? stripped : path.resolve(process.cwd(), stripped);
 }
 
-function createSqlDriver(): SqlDriver {
-  const databaseUrl = process.env.DATABASE_URL?.trim();
+export function createSqlDriver(databaseUrlOverride?: string): SqlDriver {
+  const databaseUrl = (databaseUrlOverride ?? process.env.DATABASE_URL)?.trim();
   if (databaseUrl && /^postgres(ql)?:\/\//i.test(databaseUrl)) {
     const useSsl = !/localhost|127\.0\.0\.1/i.test(databaseUrl);
     const pool = new Pool({
@@ -173,10 +260,50 @@ function createSqlDriver(): SqlDriver {
       },
       async get<T>(sql: string, params: SqlParam[] = []) {
         const result = await pool.query(toPostgresPlaceholders(sql), params);
-        return (result.rows[0] as T | undefined);
+        return result.rows[0] as T | undefined;
       },
       async run(sql: string, params: SqlParam[] = []) {
-        await pool.query(toPostgresPlaceholders(sql), params);
+        const result = await pool.query(toPostgresPlaceholders(sql), params);
+        return { changes: typeof result.rowCount === 'number' ? result.rowCount : 0 };
+      },
+      async transaction<T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> {
+        const client = await pool.connect();
+        const txExecutor: SqlExecutor = {
+          kind: 'postgres',
+          async exec(sql: string) {
+            await client.query(sql);
+          },
+          async all<R>(sql: string, params: SqlParam[] = []) {
+            const result = await client.query(toPostgresPlaceholders(sql), params);
+            return result.rows as R[];
+          },
+          async get<R>(sql: string, params: SqlParam[] = []) {
+            const result = await client.query(toPostgresPlaceholders(sql), params);
+            return result.rows[0] as R | undefined;
+          },
+          async run(sql: string, params: SqlParam[] = []) {
+            const result = await client.query(toPostgresPlaceholders(sql), params);
+            return { changes: typeof result.rowCount === 'number' ? result.rowCount : 0 };
+          },
+        };
+        try {
+          await client.query('BEGIN');
+          const result = await fn(txExecutor);
+          await client.query('COMMIT');
+          return result;
+        } catch (err) {
+          try {
+            await client.query('ROLLBACK');
+          } catch {
+            // Preserve original error
+          }
+          throw err;
+        } finally {
+          client.release();
+        }
+      },
+      async close() {
+        await pool.end();
       },
     };
   }
@@ -188,8 +315,12 @@ function createSqlDriver(): SqlDriver {
   const sqlite = new DatabaseSync(sqlitePath);
   sqlite.exec('PRAGMA journal_mode = WAL;');
   sqlite.exec('PRAGMA foreign_keys = ON;');
+  sqlite.exec('PRAGMA busy_timeout = 5000;');
 
-  return {
+  // Serialize async transaction callbacks so SQLite never interleaves BEGIN/COMMIT across concurrent promises
+  let txChain: Promise<unknown> = Promise.resolve();
+
+  const baseExecutor: SqlExecutor = {
     kind: 'sqlite',
     async exec(sql: string) {
       sqlite.exec(sql);
@@ -204,7 +335,38 @@ function createSqlDriver(): SqlDriver {
     },
     async run(sql: string, params: SqlParam[] = []) {
       const stmt = sqlite.prepare(sql);
-      stmt.run(...params);
+      const info = stmt.run(...params);
+      return { changes: Number(info.changes ?? 0) };
+    },
+  };
+
+  return {
+    ...baseExecutor,
+    async transaction<T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> {
+      const runTx = async (): Promise<T> => {
+        sqlite.exec('BEGIN IMMEDIATE;');
+        try {
+          const result = await fn(baseExecutor);
+          sqlite.exec('COMMIT;');
+          return result;
+        } catch (err) {
+          try {
+            sqlite.exec('ROLLBACK;');
+          } catch {
+            // Preserve original error
+          }
+          throw err;
+        }
+      };
+      const queued = txChain.then(runTx, runTx);
+      txChain = queued.then(
+        () => undefined,
+        () => undefined
+      );
+      return queued;
+    },
+    async close() {
+      sqlite.close();
     },
   };
 }
@@ -2199,17 +2361,29 @@ function mapAuditRow(row: AuditRow): AuditEvent {
   };
 }
 
-class LoanFacDatabase {
+export class LoanFacDatabase {
   private driver: SqlDriver;
   private initialized = false;
   private initPromise: Promise<void> | null = null;
 
-  constructor() {
-    this.driver = createSqlDriver();
+  constructor(driverOrUrl?: SqlDriver | string) {
+    if (typeof driverOrUrl === 'object' && driverOrUrl !== null) {
+      this.driver = driverOrUrl;
+    } else {
+      this.driver = createSqlDriver(driverOrUrl);
+    }
   }
 
   public getEngineKind(): 'postgres' | 'sqlite' {
     return this.driver.kind;
+  }
+
+  public getDriver(): SqlDriver {
+    return this.driver;
+  }
+
+  public async close(): Promise<void> {
+    await this.driver.close();
   }
 
   public async ensureReady(): Promise<void> {
@@ -2221,156 +2395,50 @@ class LoanFacDatabase {
     this.initialized = true;
   }
 
-  private async initSchemaAndSeed(): Promise<void> {
-    const ddlStatements = [
-      `CREATE TABLE IF NOT EXISTS policy_rules (
-        product TEXT PRIMARY KEY,
-        version TEXT NOT NULL,
-        effective_date TEXT NOT NULL,
-        status TEXT NOT NULL,
-        max_foir_pct REAL NOT NULL,
-        max_ltv_pct REAL NOT NULL,
-        min_cibil_score INTEGER NOT NULL,
-        min_business_vintage_months INTEGER NOT NULL,
-        require_legal_technical INTEGER NOT NULL,
-        deviation_approval_role TEXT NOT NULL,
-        base_interest_rate_pct REAL NOT NULL,
-        min_age_years INTEGER NOT NULL,
-        max_age_at_maturity_salaried INTEGER NOT NULL,
-        max_age_at_maturity_self_employed INTEGER NOT NULL,
-        max_tenure_months INTEGER NOT NULL,
-        max_loan_amount_lakhs REAL NOT NULL,
-        allow_partial_disbursement INTEGER NOT NULL,
-        max_funding_variance_amount REAL NOT NULL,
-        allow_automated_final_approval INTEGER NOT NULL,
-        updated_at TEXT NOT NULL
-      )`,
-      `CREATE TABLE IF NOT EXISTS users (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        email TEXT NOT NULL UNIQUE,
-        role TEXT NOT NULL,
-        employee_id TEXT,
-        phone TEXT,
-        employment_status TEXT,
-        location TEXT,
-        business_unit TEXT,
-        reporting_manager TEXT,
-        branch TEXT NOT NULL,
-        region TEXT NOT NULL,
-        products_json TEXT NOT NULL,
-        status TEXT NOT NULL,
-        mfa_enabled INTEGER NOT NULL,
-        mfa_enrolled INTEGER NOT NULL DEFAULT 0,
-        must_change_password INTEGER NOT NULL DEFAULT 0,
-        last_login_at TEXT,
-        failed_login_count INTEGER NOT NULL DEFAULT 0,
-        locked_until TEXT,
-        is_synthetic INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT,
-        updated_at TEXT,
-        approval_limit_lakhs REAL NOT NULL,
-        dsa_code TEXT
-      )`,
-      `CREATE TABLE IF NOT EXISTS credentials (
-        user_id TEXT PRIMARY KEY,
-        password_hash TEXT NOT NULL,
-        salt_hex TEXT NOT NULL,
-        hash_algorithm TEXT NOT NULL,
-        totp_secret TEXT,
-        totp_enrolled INTEGER NOT NULL DEFAULT 0,
-        changed_at TEXT NOT NULL
-      )`,
-      `CREATE TABLE IF NOT EXISTS password_resets (
-        id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        token_hash TEXT NOT NULL UNIQUE,
-        initiated_by_id TEXT NOT NULL,
-        initiated_by_name TEXT NOT NULL,
-        expires_at TEXT NOT NULL,
-        used_at TEXT,
-        created_at TEXT NOT NULL
-      )`,
-      `CREATE TABLE IF NOT EXISTS authentication_events (
-        id TEXT PRIMARY KEY,
-        timestamp TEXT NOT NULL,
-        event_type TEXT NOT NULL,
-        outcome TEXT NOT NULL,
-        actor_id TEXT NOT NULL,
-        actor_name TEXT NOT NULL,
-        actor_role TEXT NOT NULL,
-        target_user_id TEXT,
-        target_identifier TEXT,
-        correlation_id TEXT NOT NULL,
-        source_ip TEXT,
-        summary TEXT NOT NULL
-      )`,
-      `CREATE TABLE IF NOT EXISTS release_gates (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        scope TEXT NOT NULL,
-        exit_criteria TEXT NOT NULL,
-        status TEXT NOT NULL,
-        verified_by TEXT,
-        verified_at TEXT,
-        notes TEXT
-      )`,
-      `CREATE TABLE IF NOT EXISTS leads (
-        id TEXT PRIMARY KEY,
-        product TEXT NOT NULL,
-        status TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        payload_json TEXT NOT NULL
-      )`,
-      `CREATE TABLE IF NOT EXISTS applications (
-        id TEXT PRIMARY KEY,
-        lead_id TEXT,
-        product TEXT NOT NULL,
-        status TEXT NOT NULL,
-        current_stage INTEGER NOT NULL,
-        branch TEXT NOT NULL,
-        region TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        payload_json TEXT NOT NULL
-      )`,
-      `CREATE TABLE IF NOT EXISTS open_decisions (
-        id TEXT PRIMARY KEY,
-        status TEXT NOT NULL,
-        payload_json TEXT NOT NULL
-      )`,
-      `CREATE TABLE IF NOT EXISTS audit_events (
-        id TEXT PRIMARY KEY,
-        timestamp TEXT NOT NULL,
-        actor_id TEXT NOT NULL,
-        actor_name TEXT NOT NULL,
-        actor_role TEXT NOT NULL,
-        action TEXT NOT NULL,
-        entity_type TEXT NOT NULL,
-        entity_id TEXT NOT NULL,
-        summary TEXT NOT NULL,
-        before_val TEXT,
-        after_val TEXT
-      )`,
-      `CREATE TABLE IF NOT EXISTS app_config (
-        key TEXT PRIMARY KEY,
-        value_json TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      )`,
-      `CREATE TABLE IF NOT EXISTS idempotency_keys (
-        idempotency_key TEXT PRIMARY KEY,
-        application_id TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      )`,
+  private resolveMigrationsDir(): string {
+    const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+    const candidates = [
+      path.resolve(moduleDir, '..', 'migrations'),
+      path.resolve(process.cwd(), 'migrations'),
     ];
+    for (const dir of candidates) {
+      if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+        return dir;
+      }
+    }
+    throw new Error(`LoanFAC SQL migrations directory not found. Checked: ${candidates.join(', ')}`);
+  }
 
-    for (const stmt of ddlStatements) {
-      await this.driver.exec(stmt);
+  private splitSqlStatements(sqlContent: string): string[] {
+    const cleaned = sqlContent
+      .split(/\r?\n/)
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+    return cleaned
+      .split(';')
+      .map((stmt) => stmt.trim())
+      .filter((stmt) => stmt.length > 0);
+  }
+
+  private async initSchemaAndSeed(): Promise<void> {
+    const migrationsDir = this.resolveMigrationsDir();
+    const migrationFiles = fs
+      .readdirSync(migrationsDir)
+      .filter((f) => f.endsWith('.sql'))
+      .sort((a, b) => a.localeCompare(b));
+
+    for (const fileName of migrationFiles) {
+      const fullPath = path.join(migrationsDir, fileName);
+      const sqlContent = fs.readFileSync(fullPath, 'utf8');
+      const statements = this.splitSqlStatements(sqlContent);
+      for (const stmt of statements) {
+        await this.driver.exec(stmt);
+      }
     }
 
-    // Safe additive migrations for pre-existing databases upgrading from v1.0 to v1.1
+    // Safe additive migrations for pre-existing databases upgrading from v1.0 / M1 -> M2
     const userMigrations = [
+      "ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'ACTIVE'",
       'ALTER TABLE users ADD COLUMN employee_id TEXT',
       'ALTER TABLE users ADD COLUMN phone TEXT',
       'ALTER TABLE users ADD COLUMN employment_status TEXT',
@@ -2392,6 +2460,36 @@ class LoanFacDatabase {
       } catch {
         // Column already exists
       }
+    }
+    try {
+      await this.driver.exec(
+        "UPDATE users SET status = CASE WHEN active = 0 THEN 'INACTIVE' ELSE 'ACTIVE' END WHERE status IS NULL OR status = ''"
+      );
+    } catch {
+      // Ignore if legacy active column is absent
+    }
+
+    const nowIso = new Date().toISOString();
+    const migrationDescriptions: Record<string, string> = {
+      '001_initial_schema.sql': 'Core LoanFAC operational, workflow, policy, and governance tables',
+      '002_iam_credentials_and_audit.sql':
+        'IAM credentials, single-use password resets, and auth audit tables with foreign-key constraints',
+      '003_m2_sessions_and_hardening.sql':
+        'Milestone M2 persistent hashed sessions table, indexes, and migration registry',
+    };
+    const recordedMigrations: Array<{ id: string; description: string }> = [
+      ...migrationFiles.map((fileName) => ({
+        id: fileName,
+        description: migrationDescriptions[fileName] || `Applied SQL migration ${fileName}`,
+      })),
+      { id: '2026-12-m1-iam-baseline', description: 'Zero-cost IAM baseline tables and additive user columns' },
+      { id: '2026-12-m2-hardening', description: 'SQL-backed hashed sessions, atomic bootstrap/reset, encrypted TOTP storage' },
+    ];
+    for (const mig of recordedMigrations) {
+      await this.driver.run(
+        `INSERT INTO schema_migrations (id, description, applied_at) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+        [mig.id, mig.description, nowIso]
+      );
     }
 
     const existingPolicies = await this.driver.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM policy_rules');
@@ -2736,6 +2834,512 @@ class LoanFacDatabase {
     ]);
   }
 
+  /**
+   * Workstream 3: Atomic single-use, non-expired password reset redemption.
+   * Ensures concurrent redemptions or expired tokens can never succeed, replaces stored hash,
+   * clears lockouts, and revokes all existing user sessions inside one transaction.
+   */
+  public async consumePasswordResetAtomic(params: {
+    userId: string;
+    tokenHash: string;
+    nowIso: string;
+    passwordHash: string;
+    saltHex: string;
+    hashAlgorithm: string;
+  }): Promise<{ resetRecord: PasswordResetRecord; user: UserAccount; revokedSessions: number }> {
+    await this.ensureReady();
+    return this.driver.transaction(async (tx) => {
+      const existingRow = await tx.get<PasswordResetRow>(
+        'SELECT * FROM password_resets WHERE token_hash = ? AND user_id = ?',
+        [params.tokenHash, params.userId]
+      );
+      if (!existingRow) {
+        throw new ResetTokenInvalidOrExpiredError('Invalid password reset token or user identifier.');
+      }
+      const existingReset = mapPasswordResetRow(existingRow);
+      if (existingReset.usedAt) {
+        throw new ResetTokenInvalidOrExpiredError('This password reset token has already been used.');
+      }
+      if (new Date(existingReset.expiresAt).getTime() <= new Date(params.nowIso).getTime()) {
+        throw new ResetTokenInvalidOrExpiredError(
+          'This password reset token has expired. Request a new reset from System Administration.'
+        );
+      }
+
+      const consumeRes = await tx.run(
+        `UPDATE password_resets SET used_at = ? WHERE id = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?`,
+        [params.nowIso, existingReset.id, params.userId, params.nowIso]
+      );
+      if (consumeRes.changes !== 1) {
+        throw new ResetTokenInvalidOrExpiredError('This password reset token has already been used or expired.');
+      }
+
+      const existingCredRow = await tx.get<CredentialRow>('SELECT * FROM credentials WHERE user_id = ?', [
+        params.userId,
+      ]);
+      const existingCred = existingCredRow ? mapCredentialRow(existingCredRow) : undefined;
+      await tx.run(
+        `INSERT INTO credentials (user_id, password_hash, salt_hex, hash_algorithm, totp_secret, totp_enrolled, changed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           password_hash = excluded.password_hash,
+           salt_hex = excluded.salt_hex,
+           hash_algorithm = excluded.hash_algorithm,
+           totp_secret = excluded.totp_secret,
+           totp_enrolled = excluded.totp_enrolled,
+           changed_at = excluded.changed_at`,
+        [
+          params.userId,
+          params.passwordHash,
+          params.saltHex,
+          params.hashAlgorithm,
+          existingCred?.totpSecret ?? null,
+          existingCred?.totpEnrolled ? 1 : 0,
+          params.nowIso,
+        ]
+      );
+
+      await tx.run(
+        `UPDATE users SET status = 'ACTIVE', failed_login_count = 0, locked_until = NULL, must_change_password = 0, updated_at = ? WHERE id = ?`,
+        [params.nowIso, params.userId]
+      );
+
+      const revokedRes = await tx.run(
+        `DELETE FROM sessions WHERE user_id = ? OR origin_admin_user_id = ?`,
+        [params.userId, params.userId]
+      );
+
+      const updatedUserRow = await tx.get<UserRow>('SELECT * FROM users WHERE id = ?', [params.userId]);
+      if (!updatedUserRow) {
+        throw new ResetTokenInvalidOrExpiredError('Target user record not found.');
+      }
+
+      return {
+        resetRecord: { ...existingReset, usedAt: params.nowIso },
+        user: mapUserRow(updatedUserRow),
+        revokedSessions: revokedRes.changes,
+      };
+    });
+  }
+
+  // ---------------- SQL-BACKED HASHED SESSIONS (WORKSTREAM 2 & 4) ----------------
+  public async createSession(session: SessionDbRecord): Promise<void> {
+    await this.ensureReady();
+    await this.driver.run(
+      `INSERT INTO sessions (token_hash, user_id, origin_admin_user_id, mfa_verified, created_at, expires_at, source_ip)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        session.tokenHash,
+        session.userId,
+        session.originAdminUserId ?? null,
+        session.mfaVerified ? 1 : 0,
+        session.createdAt,
+        session.expiresAt,
+        session.sourceIp ?? null,
+      ]
+    );
+  }
+
+  public async getSessionByTokenHash(tokenHash: string): Promise<SessionDbRecord | undefined> {
+    await this.ensureReady();
+    const row = await this.driver.get<{
+      token_hash: string;
+      user_id: string;
+      origin_admin_user_id: string | null;
+      mfa_verified: number;
+      created_at: string;
+      expires_at: string;
+      source_ip: string | null;
+    }>('SELECT * FROM sessions WHERE token_hash = ?', [tokenHash]);
+    if (!row) return undefined;
+    return {
+      tokenHash: row.token_hash,
+      userId: row.user_id,
+      originAdminUserId: row.origin_admin_user_id || undefined,
+      mfaVerified: Boolean(row.mfa_verified),
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      sourceIp: row.source_ip || undefined,
+    };
+  }
+
+  public async deleteSessionByTokenHash(tokenHash: string): Promise<number> {
+    await this.ensureReady();
+    const res = await this.driver.run('DELETE FROM sessions WHERE token_hash = ?', [tokenHash]);
+    return res.changes;
+  }
+
+  public async revokeAllSessionsForUser(userId: string): Promise<number> {
+    await this.ensureReady();
+    const res = await this.driver.run(
+      'DELETE FROM sessions WHERE user_id = ? OR origin_admin_user_id = ?',
+      [userId, userId]
+    );
+    return res.changes;
+  }
+
+  public async purgeExpiredSessions(nowIso = new Date().toISOString()): Promise<number> {
+    await this.ensureReady();
+    const res = await this.driver.run('DELETE FROM sessions WHERE expires_at <= ?', [nowIso]);
+    return res.changes;
+  }
+
+  public async countActiveSessionsForUser(userId: string, nowIso = new Date().toISOString()): Promise<number> {
+    await this.ensureReady();
+    const row = await this.driver.get<{ cnt: number }>(
+      'SELECT COUNT(*) AS cnt FROM sessions WHERE user_id = ? AND expires_at > ?',
+      [userId, nowIso]
+    );
+    return Number(row?.cnt || 0);
+  }
+
+  public async getSchemaMigrations(): Promise<SchemaMigrationRecord[]> {
+    await this.ensureReady();
+    const rows = await this.driver.all<{ id: string; description: string; applied_at: string }>(
+      'SELECT id, description, applied_at FROM schema_migrations ORDER BY id ASC'
+    );
+    return rows.map((r) => ({ id: r.id, description: r.description, appliedAt: r.applied_at }));
+  }
+
+  /**
+   * Workstream 1: Atomic, concurrency-safe First System Administrator provisioning.
+   * Permanently writes bootstrap_metadata using ON CONFLICT(key) DO NOTHING so only
+   * one concurrent request can ever succeed, and bootstrap can never be overwritten.
+   */
+  public async bootstrapFirstAdminAtomic(
+    adminUser: UserAccount,
+    credential: CredentialRecord,
+    meta: BootstrapMetadata
+  ): Promise<void> {
+    await this.ensureReady();
+    await this.driver.transaction(async (tx) => {
+      if (tx.kind === 'postgres') {
+        await tx.exec('SELECT pg_advisory_xact_lock(76263221)');
+      }
+
+      const existingMeta = await tx.get<{ value_json: string }>(
+        'SELECT value_json FROM app_config WHERE key = ?',
+        ['bootstrap_metadata']
+      );
+      if (existingMeta) {
+        throw new AlreadyBootstrappedError();
+      }
+
+      const existingById = await tx.get<{ id: string }>('SELECT id FROM users WHERE LOWER(id) = LOWER(?)', [
+        adminUser.id,
+      ]);
+      if (existingById) {
+        throw new Error(`DUPLICATE_ID:${adminUser.id}`);
+      }
+      const existingByEmail = await tx.get<{ id: string }>('SELECT id FROM users WHERE LOWER(email) = LOWER(?)', [
+        adminUser.email,
+      ]);
+      if (existingByEmail) {
+        throw new Error(`DUPLICATE_EMAIL:${adminUser.email}`);
+      }
+
+      const now = meta.completedAt || new Date().toISOString();
+      const lockInsert = await tx.run(
+        `INSERT INTO app_config (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO NOTHING`,
+        ['bootstrap_metadata', JSON.stringify(meta), now]
+      );
+      if (lockInsert.changes !== 1) {
+        throw new AlreadyBootstrappedError();
+      }
+
+      await tx.run(
+        `INSERT INTO users (
+           id, name, email, role, employee_id, phone, employment_status,
+           location, business_unit, reporting_manager, branch, region,
+           products_json, status, mfa_enabled, mfa_enrolled, must_change_password,
+           last_login_at, failed_login_count, locked_until, is_synthetic,
+           created_at, updated_at, approval_limit_lakhs, dsa_code
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          adminUser.id,
+          adminUser.name,
+          adminUser.email,
+          adminUser.role,
+          adminUser.employeeId ?? null,
+          adminUser.phone ?? null,
+          adminUser.employmentStatus ?? 'ACTIVE_EMPLOYEE',
+          adminUser.location ?? null,
+          adminUser.businessUnit ?? null,
+          adminUser.reportingManager ?? null,
+          adminUser.branch,
+          adminUser.region,
+          JSON.stringify(adminUser.products),
+          adminUser.status,
+          adminUser.mfaEnabled ? 1 : 0,
+          adminUser.mfaEnrolled ? 1 : 0,
+          adminUser.mustChangePassword ? 1 : 0,
+          adminUser.lastLoginAt ?? null,
+          adminUser.failedLoginCount ?? 0,
+          adminUser.lockedUntil ?? null,
+          adminUser.isSynthetic ? 1 : 0,
+          adminUser.createdAt || now,
+          now,
+          adminUser.approvalLimitLakhs,
+          adminUser.dsaCode ?? null,
+        ]
+      );
+
+      await tx.run(
+        `INSERT INTO credentials (user_id, password_hash, salt_hex, hash_algorithm, totp_secret, totp_enrolled, changed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          credential.userId,
+          credential.passwordHash,
+          credential.saltHex,
+          credential.hashAlgorithm,
+          credential.totpSecret ?? null,
+          credential.totpEnrolled ? 1 : 0,
+          credential.changedAt,
+        ]
+      );
+    });
+  }
+
+  /**
+   * Workstream 4: Transactional user lifecycle & role update with atomic Last Active System Admin guard
+   * and automatic session revocation on deactivation/suspension/lockout/role change.
+   */
+  public async updateUserAccountAtomic(
+    targetUserId: string,
+    mutate: (current: UserAccount) => UserAccount
+  ): Promise<{ previous: UserAccount; updated: UserAccount; revokedSessions: number }> {
+    await this.ensureReady();
+    return this.driver.transaction(async (tx) => {
+      const currentRow = await tx.get<UserRow>('SELECT * FROM users WHERE id = ?', [targetUserId]);
+      if (!currentRow) {
+        throw new Error('USER_NOT_FOUND');
+      }
+      const previous = mapUserRow(currentRow);
+      const updated = mutate({ ...previous, products: [...previous.products] });
+
+      const targetIsActiveAdmin = previous.role === 'SYSTEM_ADMIN' && previous.status === 'ACTIVE';
+      const wouldRemoveActiveAdmin = updated.role !== 'SYSTEM_ADMIN' || updated.status !== 'ACTIVE';
+      if (targetIsActiveAdmin && wouldRemoveActiveAdmin) {
+        const cntRow = await tx.get<{ cnt: number }>(
+          `SELECT COUNT(*) AS cnt FROM users WHERE role = 'SYSTEM_ADMIN' AND status = 'ACTIVE'`
+        );
+        if (Number(cntRow?.cnt || 0) <= 1) {
+          throw new LastSystemAdminError();
+        }
+      }
+
+      if (updated.email.toLowerCase() !== previous.email.toLowerCase()) {
+        const existingEmail = await tx.get<{ id: string }>(
+          'SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND id != ?',
+          [updated.email, targetUserId]
+        );
+        if (existingEmail) {
+          throw new Error(`DUPLICATE_EMAIL:${updated.email}`);
+        }
+      }
+
+      const now = new Date().toISOString();
+      updated.updatedAt = now;
+      await tx.run(
+        `UPDATE users SET
+           name = ?, email = ?, role = ?, employee_id = ?, phone = ?, employment_status = ?,
+           location = ?, business_unit = ?, reporting_manager = ?, branch = ?, region = ?,
+           products_json = ?, status = ?, mfa_enabled = ?, mfa_enrolled = ?, must_change_password = ?,
+           last_login_at = ?, failed_login_count = ?, locked_until = ?, is_synthetic = ?,
+           updated_at = ?, approval_limit_lakhs = ?, dsa_code = ?
+         WHERE id = ?`,
+        [
+          updated.name,
+          updated.email,
+          updated.role,
+          updated.employeeId ?? null,
+          updated.phone ?? null,
+          updated.employmentStatus ?? 'ACTIVE_EMPLOYEE',
+          updated.location ?? null,
+          updated.businessUnit ?? null,
+          updated.reportingManager ?? null,
+          updated.branch,
+          updated.region,
+          JSON.stringify(updated.products),
+          updated.status,
+          updated.mfaEnabled ? 1 : 0,
+          updated.mfaEnrolled ? 1 : 0,
+          updated.mustChangePassword ? 1 : 0,
+          updated.lastLoginAt ?? null,
+          updated.failedLoginCount ?? 0,
+          updated.lockedUntil ?? null,
+          updated.isSynthetic ? 1 : 0,
+          now,
+          updated.approvalLimitLakhs,
+          updated.dsaCode ?? null,
+          targetUserId,
+        ]
+      );
+
+      let revokedSessions = 0;
+      if (updated.status !== 'ACTIVE' || updated.role !== previous.role) {
+        const res = await tx.run(
+          'DELETE FROM sessions WHERE user_id = ? OR origin_admin_user_id = ?',
+          [targetUserId, targetUserId]
+        );
+        revokedSessions = res.changes;
+      }
+
+      return { previous, updated, revokedSessions };
+    });
+  }
+
+  /**
+   * Sequence 3 & 5: Controlled, local-shell-only System Administrator account recovery.
+   * Never exposed over HTTP. Unlocks/reactivates a SYSTEM_ADMIN account, replaces its salted password hash,
+   * optionally resets MFA, revokes all active sessions, and writes immutable audit records inside one transaction.
+   */
+  public async recoverSystemAdminAtomic(params: {
+    targetUserId: string;
+    passwordHash: string;
+    saltHex: string;
+    hashAlgorithm: string;
+    resetMfa: boolean;
+    reason: string;
+    operatorHost: string;
+  }): Promise<{
+    user: UserAccount;
+    previousStatus: UserAccountStatus;
+    revokedSessions: number;
+    mfaReset: boolean;
+  }> {
+    await this.ensureReady();
+    const nowIso = new Date().toISOString();
+    const correlationId = `REC-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+
+    return this.driver.transaction(async (tx) => {
+      const userRow = await tx.get<UserRow>(
+        'SELECT * FROM users WHERE LOWER(id) = LOWER(?)',
+        [params.targetUserId.trim()]
+      );
+      if (!userRow) {
+        throw new Error(`System Administrator account "${params.targetUserId}" not found.`);
+      }
+      const user = mapUserRow(userRow);
+      if (user.role !== 'SYSTEM_ADMIN') {
+        throw new Error(
+          `Account "${user.id}" has role "${user.role}". Local administrator recovery is strictly limited to SYSTEM_ADMIN accounts.`
+        );
+      }
+
+      const existingCredRow = await tx.get<CredentialRow>(
+        'SELECT * FROM credentials WHERE user_id = ?',
+        [user.id]
+      );
+      const existingCred = existingCredRow ? mapCredentialRow(existingCredRow) : undefined;
+      const nextTotpSecret = params.resetMfa ? null : (existingCred?.totpSecret ?? null);
+      const nextTotpEnrolled = params.resetMfa ? 0 : existingCred?.totpEnrolled ? 1 : 0;
+
+      await tx.run(
+        `INSERT INTO credentials (user_id, password_hash, salt_hex, hash_algorithm, totp_secret, totp_enrolled, changed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           password_hash = excluded.password_hash,
+           salt_hex = excluded.salt_hex,
+           hash_algorithm = excluded.hash_algorithm,
+           totp_secret = excluded.totp_secret,
+           totp_enrolled = excluded.totp_enrolled,
+           changed_at = excluded.changed_at`,
+        [
+          user.id,
+          params.passwordHash,
+          params.saltHex,
+          params.hashAlgorithm,
+          nextTotpSecret,
+          nextTotpEnrolled,
+          nowIso,
+        ]
+      );
+
+      await tx.run(
+        `UPDATE users SET
+           status = 'ACTIVE',
+           failed_login_count = 0,
+           locked_until = NULL,
+           must_change_password = 1,
+           mfa_enabled = ?,
+           mfa_enrolled = ?,
+           updated_at = ?
+         WHERE id = ?`,
+        [
+          params.resetMfa ? 0 : user.mfaEnabled ? 1 : 0,
+          params.resetMfa ? 0 : user.mfaEnrolled ? 1 : 0,
+          nowIso,
+          user.id,
+        ]
+      );
+
+      await tx.run(
+        `UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL`,
+        [nowIso, user.id]
+      );
+
+      const revokedRes = await tx.run(
+        `DELETE FROM sessions WHERE user_id = ? OR origin_admin_user_id = ?`,
+        [user.id, user.id]
+      );
+
+      const summary =
+        `Local host-audited System Administrator recovery for ${user.id} (previous status: ${user.status}; ` +
+        `revoked ${revokedRes.changes} session(s); MFA ${params.resetMfa ? 'reset' : 'preserved'}; ` +
+        `mustChangePassword enforced). Reason: ${params.reason}`;
+
+      await tx.run(
+        `INSERT INTO authentication_events (
+          id, timestamp, event_type, outcome, actor_id, actor_name, actor_role,
+          target_user_id, target_identifier, correlation_id, source_ip, summary
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          `AUTHEV-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+          nowIso,
+          'ADMIN_RECOVERY',
+          'SUCCESS',
+          'LOCAL-RECOVERY-CLI',
+          `Local Host Operator (${params.operatorHost})`,
+          'LOCAL_HOST_OPERATOR',
+          user.id,
+          user.email,
+          correlationId,
+          'local-cli',
+          summary,
+        ]
+      );
+
+      await tx.run(
+        `INSERT INTO audit_events (
+          id, timestamp, actor_id, actor_name, actor_role, action, entity_type, entity_id, summary, before_val, after_val
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          `AUD-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+          nowIso,
+          'LOCAL-RECOVERY-CLI',
+          `Local Host Operator (${params.operatorHost})`,
+          'LOCAL_HOST_OPERATOR',
+          'LOCAL_ADMIN_RECOVERY',
+          'SECURITY',
+          user.id,
+          summary,
+          `status=${user.status}, mfaEnrolled=${Boolean(user.mfaEnrolled)}`,
+          `status=ACTIVE, mfaEnrolled=${params.resetMfa ? false : Boolean(user.mfaEnrolled)}, mustChangePassword=true`,
+        ]
+      );
+
+      const updatedRow = await tx.get<UserRow>('SELECT * FROM users WHERE id = ?', [user.id]);
+      return {
+        user: mapUserRow(updatedRow!),
+        previousStatus: user.status,
+        revokedSessions: revokedRes.changes,
+        mfaReset: params.resetMfa,
+      };
+    });
+  }
+
   // ---------------- AUTHENTICATION EVENTS (SECURITY AUDIT) ----------------
   public async addAuthEvent(
     ev: Omit<AuthenticationEvent, 'id' | 'timestamp' | 'correlationId'> & { correlationId?: string }
@@ -2980,14 +3584,15 @@ class LoanFacDatabase {
 
   public async markBootstrapped(meta: BootstrapMetadata): Promise<void> {
     await this.ensureReady();
-    await this.driver.run(
+    const res = await this.driver.run(
       `INSERT INTO app_config (key, value_json, updated_at)
        VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET
-         value_json = excluded.value_json,
-         updated_at = excluded.updated_at`,
+       ON CONFLICT(key) DO NOTHING`,
       ['bootstrap_metadata', JSON.stringify(meta), new Date().toISOString()]
     );
+    if (res.changes !== 1) {
+      throw new AlreadyBootstrappedError();
+    }
   }
 
   public async getSecuritySettings(): Promise<SecuritySettings> {
@@ -3096,6 +3701,142 @@ class LoanFacDatabase {
     };
   }
 
+  public async restoreLogicalBackup(snapshot: LogicalBackupSnapshot): Promise<{
+    policiesRestored: number;
+    leadsRestored: number;
+    applicationsRestored: number;
+    openDecisionsRestored: number;
+    releaseGatesRestored: number;
+    checksumVerified: string;
+  }> {
+    await this.ensureReady();
+    if (!snapshot || typeof snapshot !== 'object' || !snapshot.data || typeof snapshot.sha256Checksum !== 'string') {
+      throw new Error('Invalid backup snapshot format.');
+    }
+    const canonical = JSON.stringify(snapshot.data);
+    const recomputed = crypto.createHash('sha256').update(canonical).digest('hex');
+    if (recomputed !== snapshot.sha256Checksum) {
+      throw new Error('SHA-256 checksum mismatch: backup snapshot appears corrupted or tampered.');
+    }
+    if (
+      !Array.isArray(snapshot.data.policyRules) ||
+      !Array.isArray(snapshot.data.leads) ||
+      !Array.isArray(snapshot.data.applications)
+    ) {
+      throw new Error('Backup snapshot is missing required tables.');
+    }
+
+    const now = new Date().toISOString();
+    return this.driver.transaction(async (tx) => {
+      // Strictly preserves credentials, sessions, bootstrap_metadata, and active admin accounts
+      await tx.run('DELETE FROM policy_rules');
+      await tx.run('DELETE FROM leads');
+      await tx.run('DELETE FROM applications');
+      await tx.run('DELETE FROM open_decisions');
+      await tx.run('DELETE FROM idempotency_keys');
+
+      for (const policy of snapshot.data.policyRules) {
+        await tx.run(
+          `INSERT INTO policy_rules (
+            product, version, effective_date, status, max_foir_pct, max_ltv_pct,
+            min_cibil_score, min_business_vintage_months, require_legal_technical,
+            deviation_approval_role, base_interest_rate_pct, min_age_years,
+            max_age_at_maturity_salaried, max_age_at_maturity_self_employed,
+            max_tenure_months, max_loan_amount_lakhs, allow_partial_disbursement,
+            max_funding_variance_amount, allow_automated_final_approval, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            policy.product,
+            policy.version,
+            policy.effectiveDate,
+            policy.status,
+            policy.maxFoirPct,
+            policy.maxLtvPct,
+            policy.minCibilScore,
+            policy.minBusinessVintageMonths,
+            policy.requireLegalTechnical ? 1 : 0,
+            policy.deviationApprovalRole,
+            policy.baseInterestRatePct,
+            policy.minAgeYears,
+            policy.maxAgeAtMaturitySalaried,
+            policy.maxAgeAtMaturitySelfEmployed,
+            policy.maxTenureMonths,
+            policy.maxLoanAmountLakhs,
+            policy.allowPartialDisbursement ? 1 : 0,
+            policy.maxFundingVarianceAmount,
+            policy.allowAutomatedFinalApproval ? 1 : 0,
+            now,
+          ]
+        );
+      }
+
+      for (const lead of snapshot.data.leads) {
+        await tx.run(
+          `INSERT INTO leads (id, product, status, created_at, updated_at, payload_json)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [lead.id, lead.product, lead.status, lead.createdAt, lead.updatedAt, JSON.stringify(lead)]
+        );
+      }
+
+      for (const application of snapshot.data.applications) {
+        await tx.run(
+          `INSERT INTO applications (id, lead_id, product, status, current_stage, branch, region, created_at, updated_at, payload_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            application.id,
+            application.leadId ?? null,
+            application.product,
+            application.status,
+            application.currentStage,
+            application.branch,
+            application.region,
+            application.createdAt,
+            application.updatedAt,
+            JSON.stringify(application),
+          ]
+        );
+      }
+
+      const openDecisions = Array.isArray(snapshot.data.openDecisions) ? snapshot.data.openDecisions : [];
+      for (const dec of openDecisions) {
+        await tx.run(
+          `INSERT INTO open_decisions (id, status, payload_json) VALUES (?, ?, ?)`,
+          [dec.id, dec.status, JSON.stringify(dec)]
+        );
+      }
+
+      const releaseGates = Array.isArray(snapshot.data.releaseGates) ? snapshot.data.releaseGates : [];
+      if (releaseGates.length > 0) {
+        await tx.run('DELETE FROM release_gates');
+        for (const gate of releaseGates) {
+          await tx.run(
+            `INSERT INTO release_gates (id, name, scope, exit_criteria, status, verified_by, verified_at, notes)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              gate.id,
+              gate.name,
+              gate.scope,
+              gate.exitCriteria,
+              gate.id === 'G6' && gate.status === 'PASSED' ? 'DEFERRED_PRE_PROD' : gate.status,
+              gate.verifiedBy ?? null,
+              gate.verifiedAt ?? null,
+              gate.notes ?? null,
+            ]
+          );
+        }
+      }
+
+      return {
+        policiesRestored: snapshot.data.policyRules.length,
+        leadsRestored: snapshot.data.leads.length,
+        applicationsRestored: snapshot.data.applications.length,
+        openDecisionsRestored: openDecisions.length,
+        releaseGatesRestored: releaseGates.length,
+        checksumVerified: recomputed,
+      };
+    });
+  }
+
   public async resetSyntheticDemoData(): Promise<{
     policiesRestored: number;
     leadsRestored: number;
@@ -3104,30 +3845,94 @@ class LoanFacDatabase {
   }> {
     await this.ensureReady();
     // Preserves real users, credentials, bootstrap state, security settings, and audit trail
-    await this.driver.run('DELETE FROM leads');
-    await this.driver.run('DELETE FROM applications');
-    await this.driver.run('DELETE FROM policy_rules');
-    await this.driver.run('DELETE FROM open_decisions');
-    await this.driver.run('DELETE FROM idempotency_keys');
+    return this.driver.transaction(async (tx) => {
+      await tx.run('DELETE FROM leads');
+      await tx.run('DELETE FROM applications');
+      await tx.run('DELETE FROM policy_rules');
+      await tx.run('DELETE FROM open_decisions');
+      await tx.run('DELETE FROM idempotency_keys');
 
-    const policies = buildSeedPolicies();
-    for (const p of policies) await this.upsertPolicy(p);
+      const policies = buildSeedPolicies();
+      const now = new Date().toISOString();
+      for (const policy of policies) {
+        await tx.run(
+          `INSERT INTO policy_rules (
+            product, version, effective_date, status, max_foir_pct, max_ltv_pct,
+            min_cibil_score, min_business_vintage_months, require_legal_technical,
+            deviation_approval_role, base_interest_rate_pct, min_age_years,
+            max_age_at_maturity_salaried, max_age_at_maturity_self_employed,
+            max_tenure_months, max_loan_amount_lakhs, allow_partial_disbursement,
+            max_funding_variance_amount, allow_automated_final_approval, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            policy.product,
+            policy.version,
+            policy.effectiveDate,
+            policy.status,
+            policy.maxFoirPct,
+            policy.maxLtvPct,
+            policy.minCibilScore,
+            policy.minBusinessVintageMonths,
+            policy.requireLegalTechnical ? 1 : 0,
+            policy.deviationApprovalRole,
+            policy.baseInterestRatePct,
+            policy.minAgeYears,
+            policy.maxAgeAtMaturitySalaried,
+            policy.maxAgeAtMaturitySelfEmployed,
+            policy.maxTenureMonths,
+            policy.maxLoanAmountLakhs,
+            policy.allowPartialDisbursement ? 1 : 0,
+            policy.maxFundingVarianceAmount,
+            policy.allowAutomatedFinalApproval ? 1 : 0,
+            now,
+          ]
+        );
+      }
 
-    const leads = buildSeedLeads();
-    for (const l of leads) await this.upsertLead(l);
+      const leads = buildSeedLeads();
+      for (const lead of leads) {
+        await tx.run(
+          `INSERT INTO leads (id, product, status, created_at, updated_at, payload_json)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [lead.id, lead.product, lead.status, lead.createdAt, lead.updatedAt, JSON.stringify(lead)]
+        );
+      }
 
-    const apps = buildSeedApplications();
-    for (const a of apps) await this.upsertApplication(a);
+      const apps = buildSeedApplications();
+      for (const application of apps) {
+        await tx.run(
+          `INSERT INTO applications (id, lead_id, product, status, current_stage, branch, region, created_at, updated_at, payload_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            application.id,
+            application.leadId ?? null,
+            application.product,
+            application.status,
+            application.currentStage,
+            application.branch,
+            application.region,
+            application.createdAt,
+            application.updatedAt,
+            JSON.stringify(application),
+          ]
+        );
+      }
 
-    const decisions = buildSeedOpenDecisions();
-    for (const d of decisions) await this.upsertOpenDecision(d);
+      const decisions = buildSeedOpenDecisions();
+      for (const decision of decisions) {
+        await tx.run(
+          `INSERT INTO open_decisions (id, status, payload_json) VALUES (?, ?, ?)`,
+          [decision.id, decision.status, JSON.stringify(decision)]
+        );
+      }
 
-    return {
-      policiesRestored: policies.length,
-      leadsRestored: leads.length,
-      applicationsRestored: apps.length,
-      openDecisionsRestored: decisions.length,
-    };
+      return {
+        policiesRestored: policies.length,
+        leadsRestored: leads.length,
+        applicationsRestored: apps.length,
+        openDecisionsRestored: decisions.length,
+      };
+    });
   }
 
   // ---------------- IDEMPOTENCY KEYS ----------------
@@ -3149,6 +3954,10 @@ class LoanFacDatabase {
       [key, applicationId, new Date().toISOString()]
     );
   }
+}
+
+export function createLoanFacDatabase(driverOrUrl?: SqlDriver | string): LoanFacDatabase {
+  return new LoanFacDatabase(driverOrUrl);
 }
 
 export const db = new LoanFacDatabase();

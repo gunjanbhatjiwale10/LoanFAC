@@ -70,6 +70,7 @@ export const SystemAdminView: React.FC<SystemAdminViewProps> = ({
   const [userSearch, setUserSearch] = useState('');
   const [settings, setSettings] = useState<SecuritySettings | null>(null);
   const [isProduction, setIsProduction] = useState(false);
+  const [totpKeyConfigured, setTotpKeyConfigured] = useState(false);
   const [authEvents, setAuthEvents] = useState<AuthenticationEvent[]>([]);
   const [authSearch, setAuthSearch] = useState('');
   const [baseline, setBaseline] = useState<BaselineResponse | null>(null);
@@ -111,6 +112,8 @@ export const SystemAdminView: React.FC<SystemAdminViewProps> = ({
     resetToken: string;
     expiresAt: string;
     expiryMinutes: number;
+    deliveryChannel?: string;
+    localOnlyNotice?: string;
   } | null>(null);
   const [copiedResetToken, setCopiedResetToken] = useState(false);
 
@@ -120,6 +123,7 @@ export const SystemAdminView: React.FC<SystemAdminViewProps> = ({
   // Backup / Restore / Synthetic Reset
   const [backupResult, setBackupResult] = useState<string | null>(null);
   const [restoreResult, setRestoreResult] = useState<string | null>(null);
+  const [restoreReauthPassword, setRestoreReauthPassword] = useState('');
   const [syntheticReauthPassword, setSyntheticReauthPassword] = useState('');
 
   const isAdmin = currentUser.role === 'SYSTEM_ADMIN';
@@ -129,12 +133,18 @@ export const SystemAdminView: React.FC<SystemAdminViewProps> = ({
     try {
       const [usersRes, secRes, baseRes] = await Promise.all([
         apiRequest<{ users: UserAccount[] }>('/api/iam/users'),
-        apiRequest<{ settings: SecuritySettings; isProduction: boolean }>('/api/iam/security-settings'),
+        apiRequest<{
+          settings: SecuritySettings;
+          isProduction: boolean;
+          releaseBuild?: boolean;
+          totpEncryptionKeyConfigured?: boolean;
+        }>('/api/iam/security-settings'),
         apiRequest<BaselineResponse>('/api/admin/baseline'),
       ]);
       setUsers(usersRes.users);
       setSettings(secRes.settings);
-      setIsProduction(secRes.isProduction);
+      setIsProduction(Boolean(secRes.releaseBuild ?? secRes.isProduction));
+      setTotpKeyConfigured(Boolean(secRes.totpEncryptionKeyConfigured));
       setBaseline(baseRes);
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Failed to load IAM administration data.' });
@@ -278,6 +288,8 @@ export const SystemAdminView: React.FC<SystemAdminViewProps> = ({
         resetToken: string;
         expiresAt: string;
         expiryMinutes: number;
+        deliveryChannel?: string;
+        localOnlyNotice?: string;
       }>(`/api/iam/users/${resetTarget.id}/password-reset`, {
         method: 'POST',
         body: { reauthPassword: resetReauthPassword },
@@ -287,7 +299,7 @@ export const SystemAdminView: React.FC<SystemAdminViewProps> = ({
       await loadUsersAndSettings();
       setFeedback({
         type: 'ok',
-        text: `Issued expiring single-use reset token for ${res.userId}. Deliver out-of-band; token is never logged.`,
+        text: `Issued expiring single-use reset token for ${res.userId} (local dev delivery only). Existing sessions revoked; token is never logged.`,
       });
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Failed to initiate password reset.' });
@@ -377,6 +389,44 @@ export const SystemAdminView: React.FC<SystemAdminViewProps> = ({
       setFeedback({ type: 'ok', text: 'Backup snapshot SHA-256 checksum and structure verified for restore.' });
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Restore verification failed.' });
+    } finally {
+      setBusy(null);
+      e.target.value = '';
+    }
+  };
+
+  const handleRestoreSnapshotFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!restoreReauthPassword) {
+      setFeedback({ type: 'err', text: 'Enter your current System Administrator password before applying a snapshot restore.' });
+      e.target.value = '';
+      return;
+    }
+    setFeedback(null);
+    setRestoreResult(null);
+    setBusy('RESTORE_APPLY');
+    try {
+      const text = await file.text();
+      const snapshot = JSON.parse(text);
+      const res = await apiRequest<{
+        ok: boolean;
+        restoredAt: string;
+        applicationsRestored: number;
+        leadsRestored: number;
+        policiesRestored: number;
+      }>('/api/admin/restore', {
+        method: 'POST',
+        body: { reauthPassword: restoreReauthPassword, snapshot },
+      });
+      setRestoreReauthPassword('');
+      setRestoreResult(
+        `Snapshot RESTORED (${new Date(res.restoredAt).toLocaleTimeString()}) · ${res.applicationsRestored} applications, ${res.leadsRestored} leads, ${res.policiesRestored} policies restored. IAM credentials and bootstrap lock preserved.`
+      );
+      await onAdminStateChanged();
+      setFeedback({ type: 'ok', text: 'Logical backup snapshot verified and restored atomically.' });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Snapshot restore failed.' });
     } finally {
       setBusy(null);
       e.target.value = '';
@@ -786,9 +836,14 @@ export const SystemAdminView: React.FC<SystemAdminViewProps> = ({
                     className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md disabled:bg-slate-50"
                   >
                     <option value="OPTIONAL">Optional for all users</option>
-                    <option value="PRIVILEGED_ROLES">Recommended / Required for Privileged Roles</option>
-                    <option value="ALL_USERS">Required for All Users</option>
+                    <option value="PRIVILEGED_ROLES">Required for Privileged Roles (Server-Enforced)</option>
+                    <option value="ALL_USERS">Required for All Users (Server-Enforced)</option>
                   </select>
+                  <p className={`text-[11px] mt-1 ${totpKeyConfigured ? 'text-emerald-700' : 'text-amber-700'}`}>
+                    {totpKeyConfigured
+                      ? 'LOS_TOTP_ENCRYPTION_KEY is configured (AES-256-GCM at-rest protection active).'
+                      : 'LOS_TOTP_ENCRYPTION_KEY is not configured. Set a 32-byte external key in .env before enrolling TOTP MFA or enforcing a mandatory MFA policy.'}
+                  </p>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
@@ -876,12 +931,14 @@ export const SystemAdminView: React.FC<SystemAdminViewProps> = ({
                   className="mt-0.5 rounded border-slate-300"
                 />
                 <span>
-                  <strong className="font-semibold text-slate-900">
-                    Enable Isolated Local Test Role Simulation (Off by Default · Non-Production Only)
-                  </strong>
-                  <span className="block text-slate-500 mt-0.5">
-                    Per Section 21.6 &amp; 25.4, unrestricted role switching is disabled in release builds. Only when explicitly enabled here in a local non-production environment may an authenticated System Administrator test synthetic operational personas (Credit Manager, Regional Manager, Sales, Finance, Auditor) with full audit logging.
-                  </span>
+                    <strong className="font-semibold text-slate-900">
+                      Enable Isolated Local Test Role Simulation (Off by Default · Non-Production Only)
+                    </strong>
+                    <span className="block text-slate-500 mt-0.5">
+                      {isProduction
+                        ? 'Disabled permanently in release builds (NODE_ENV=production or LOS_RELEASE_BUILD=true).'
+                        : 'Per Section 21.6 & 25.4, unrestricted role switching is disabled in release builds. Only when explicitly enabled here in a local non-production environment may an authenticated System Administrator test synthetic operational personas with full audit logging.'}
+                    </span>
                 </span>
               </label>
             </div>
@@ -1055,6 +1112,26 @@ export const SystemAdminView: React.FC<SystemAdminViewProps> = ({
                         className="hidden"
                       />
                     </label>
+
+                    <div className="inline-flex items-center gap-2 pl-2 border-l border-slate-200">
+                      <input
+                        type="password"
+                        value={restoreReauthPassword}
+                        onChange={(e) => setRestoreReauthPassword(e.target.value)}
+                        placeholder="Admin password to restore"
+                        className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md w-44"
+                      />
+                      <label className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md cursor-pointer whitespace-nowrap">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{busy === 'RESTORE_APPLY' ? 'Restoring...' : 'Restore Snapshot (.json)'}</span>
+                        <input
+                          type="file"
+                          accept=".json,application/json"
+                          onChange={handleRestoreSnapshotFile}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
                   </>
                 )}
               </div>
@@ -1744,6 +1821,16 @@ export const SystemAdminView: React.FC<SystemAdminViewProps> = ({
                 </form>
               ) : (
                 <div className="space-y-4">
+                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-md text-[11px] text-amber-900">
+                    <div className="font-semibold">
+                      Local Development Delivery Only ({issuedReset.deliveryChannel || 'LOCAL_DEV_ONLY'})
+                    </div>
+                    <p className="mt-0.5">
+                      {issuedReset.localOnlyNotice ||
+                        'Local development delivery only. Production deployments must deliver reset links via an approved out-of-band secure channel and never return reset tokens in API responses.'}
+                    </p>
+                  </div>
+
                   <div className="p-4 bg-slate-50 border border-slate-200 rounded-md space-y-2">
                     <div className="text-xs font-semibold text-slate-900">
                       Single-Use Reset Token (Shown Once · Expires in {issuedReset.expiryMinutes} min)
@@ -1774,7 +1861,8 @@ export const SystemAdminView: React.FC<SystemAdminViewProps> = ({
                     </div>
                     <div className="text-[11px] text-slate-500">
                       Valid until {new Date(issuedReset.expiresAt).toLocaleString()}. Deliver securely to{' '}
-                      {issuedReset.email} to redeem on the Sign-In screen.
+                      {issuedReset.email} to redeem on the Sign-In screen. All prior active sessions for this user have
+                      been revoked.
                     </div>
                   </div>
                   <div className="flex justify-end">

@@ -19,6 +19,7 @@ interface SessionMeResponse {
   simulatingFromAdmin: boolean;
   originAdminUserId?: string;
   simulationUsers: SimulationUserOption[];
+  mfaEnrollmentRequired?: boolean;
 }
 
 export default function App() {
@@ -31,6 +32,7 @@ export default function App() {
   const [simulationUsers, setSimulationUsers] = useState<SimulationUserOption[]>([]);
   const [showMySecurity, setShowMySecurity] = useState(false);
   const [forcedPasswordChange, setForcedPasswordChange] = useState(false);
+  const [forcedMfaEnrollment, setForcedMfaEnrollment] = useState(false);
 
   const [activeNav, setActiveNav] = useState<NavSection>('dashboard');
   const [selectedApplicationId, setSelectedApplicationId] = useState<string | null>(null);
@@ -56,6 +58,11 @@ export default function App() {
       setSimulatingFromAdmin(me.simulatingFromAdmin);
       setOriginAdminUserId(me.originAdminUserId);
       setSimulationUsers(me.simulationUsers || []);
+      const mfaNeeded = Boolean(me.mfaEnrollmentRequired && !me.user.mfaEnrolled);
+      setForcedMfaEnrollment(mfaNeeded);
+      if (mfaNeeded) {
+        setShowMySecurity(true);
+      }
     } catch {
       // Handled by auth state
     }
@@ -98,16 +105,18 @@ export default function App() {
 
   useEffect(() => {
     if (currentUser) {
-      refreshPortfolio();
       refreshSessionMeta();
+      if (!forcedMfaEnrollment) {
+        refreshPortfolio();
+      }
     }
-  }, [currentUser?.id, refreshPortfolio, refreshSessionMeta]);
+  }, [currentUser?.id, forcedMfaEnrollment, refreshPortfolio, refreshSessionMeta]);
 
   const handleAuthenticated = (
     token: string,
     user: UserAccount,
     nextSettings: SecuritySettings,
-    meta?: { mustChangePassword?: boolean }
+    meta?: { mustChangePassword?: boolean; mfaEnrollmentRequired?: boolean }
   ) => {
     setAuthToken(token);
     setCurrentUser(user);
@@ -116,8 +125,11 @@ export default function App() {
     setOriginAdminUserId(undefined);
     setSelectedApplicationId(null);
     setActiveNav(user.role === 'SYSTEM_ADMIN' ? 'admin' : 'dashboard');
-    if (meta?.mustChangePassword) {
-      setForcedPasswordChange(true);
+    const mustChange = Boolean(meta?.mustChangePassword);
+    const mustEnroll = Boolean(meta?.mfaEnrollmentRequired && !user.mfaEnrolled);
+    setForcedPasswordChange(mustChange);
+    setForcedMfaEnrollment(mustEnroll);
+    if (mustChange || mustEnroll) {
       setShowMySecurity(true);
     }
   };
@@ -159,6 +171,7 @@ export default function App() {
     setSelectedApplicationId(null);
     setShowMySecurity(false);
     setForcedPasswordChange(false);
+    setForcedMfaEnrollment(false);
     await refreshConfig();
   };
 
@@ -309,15 +322,23 @@ export default function App() {
           currentUser={currentUser}
           securitySettings={securitySettings}
           forcedPasswordChange={forcedPasswordChange}
+          forcedMfaEnrollment={forcedMfaEnrollment}
           onUserUpdated={(updatedUser) => {
             setCurrentUser(updatedUser);
-            if (!updatedUser.mustChangePassword && forcedPasswordChange) {
-              setForcedPasswordChange(false);
+            const stillMustChange = Boolean(updatedUser.mustChangePassword && forcedPasswordChange);
+            const stillMustEnroll = Boolean(forcedMfaEnrollment && !updatedUser.mfaEnrolled);
+            if (!stillMustChange) setForcedPasswordChange(false);
+            if (!stillMustEnroll && forcedMfaEnrollment) {
+              setForcedMfaEnrollment(false);
+            }
+            if (!stillMustChange && !stillMustEnroll && (forcedPasswordChange || forcedMfaEnrollment)) {
               setShowMySecurity(false);
             }
           }}
           onClose={() => {
-            if (!forcedPasswordChange) setShowMySecurity(false);
+            if (!forcedPasswordChange && !(forcedMfaEnrollment && !currentUser.mfaEnrolled)) {
+              setShowMySecurity(false);
+            }
           }}
         />
       )}

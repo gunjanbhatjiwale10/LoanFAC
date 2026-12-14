@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { CheckCircle2, Copy, KeyRound, ShieldCheck, ShieldOff, X } from 'lucide-react';
-import { apiRequest } from '../api/client';
+import { apiRequest, setAuthToken } from '../api/client';
 import type { SecuritySettings, UserAccount } from '../shared/types';
 
 interface MySecurityModalProps {
   currentUser: UserAccount;
   securitySettings: SecuritySettings;
   forcedPasswordChange?: boolean;
+  forcedMfaEnrollment?: boolean;
   onUserUpdated: (user: UserAccount) => void;
   onClose: () => void;
 }
@@ -22,9 +23,12 @@ export const MySecurityModal: React.FC<MySecurityModalProps> = ({
   currentUser,
   securitySettings,
   forcedPasswordChange = false,
+  forcedMfaEnrollment = false,
   onUserUpdated,
   onClose,
 }) => {
+  const mustEnrollMfa = forcedMfaEnrollment && !currentUser.mfaEnrolled;
+  const lockedOpen = forcedPasswordChange || mustEnrollMfa;
   const [tab, setTab] = useState<'PASSWORD' | 'MFA'>(forcedPasswordChange ? 'PASSWORD' : 'MFA');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -49,15 +53,16 @@ export const MySecurityModal: React.FC<MySecurityModalProps> = ({
     }
     setBusy(true);
     try {
-      const res = await apiRequest<{ ok: boolean; user: UserAccount }>('/api/auth/change-password', {
+      const res = await apiRequest<{ ok: boolean; user: UserAccount; token?: string }>('/api/auth/change-password', {
         method: 'POST',
         body: { currentPassword, newPassword },
       });
+      if (res.token) setAuthToken(res.token);
       onUserUpdated(res.user);
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      setSuccess('Password updated successfully. Stored hash replaced.');
+      setSuccess('Password updated successfully. Stored hash replaced and prior sessions revoked.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to change password.');
     } finally {
@@ -86,14 +91,15 @@ export const MySecurityModal: React.FC<MySecurityModalProps> = ({
     setSuccess(null);
     setBusy(true);
     try {
-      const res = await apiRequest<{ ok: boolean; user: UserAccount }>('/api/auth/mfa/verify-enroll', {
+      const res = await apiRequest<{ ok: boolean; user: UserAccount; token?: string }>('/api/auth/mfa/verify-enroll', {
         method: 'POST',
         body: { totpCode: verifyCode.trim() },
       });
+      if (res.token) setAuthToken(res.token);
       onUserUpdated(res.user);
       setEnrollment(null);
       setVerifyCode('');
-      setSuccess('RFC 6238 TOTP MFA verified and activated for your account.');
+      setSuccess('RFC 6238 TOTP MFA verified, encrypted at rest, and prior sessions rotated.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'TOTP verification failed.');
     } finally {
@@ -107,13 +113,14 @@ export const MySecurityModal: React.FC<MySecurityModalProps> = ({
     setSuccess(null);
     setBusy(true);
     try {
-      const res = await apiRequest<{ ok: boolean; user: UserAccount }>('/api/auth/mfa/disable', {
+      const res = await apiRequest<{ ok: boolean; user: UserAccount; token?: string }>('/api/auth/mfa/disable', {
         method: 'POST',
         body: { reauthPassword: disableReauthPassword },
       });
+      if (res.token) setAuthToken(res.token);
       onUserUpdated(res.user);
       setDisableReauthPassword('');
-      setSuccess('TOTP MFA has been disabled after password re-authentication.');
+      setSuccess('TOTP MFA has been disabled after password re-authentication and prior sessions rotated.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to disable TOTP MFA.');
     } finally {
@@ -137,13 +144,17 @@ export const MySecurityModal: React.FC<MySecurityModalProps> = ({
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900">
-              {forcedPasswordChange ? 'Password Update Required' : 'Account Security & TOTP MFA'}
+              {forcedPasswordChange
+                ? 'Password Update Required'
+                : mustEnrollMfa
+                  ? 'MFA Enrollment Required by Policy'
+                  : 'Account Security & TOTP MFA'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               {currentUser.name} ({currentUser.id}) · {currentUser.email}
             </p>
           </div>
-          {!forcedPasswordChange && (
+          {!lockedOpen && (
             <button
               type="button"
               onClick={onClose}
@@ -155,7 +166,7 @@ export const MySecurityModal: React.FC<MySecurityModalProps> = ({
           )}
         </div>
 
-        {!forcedPasswordChange && (
+        {!lockedOpen && (
           <div className="px-6 pt-3 border-b border-slate-200 flex gap-6">
             <button
               type="button"
@@ -194,7 +205,14 @@ export const MySecurityModal: React.FC<MySecurityModalProps> = ({
           {forcedPasswordChange && (
             <div className="p-3 bg-amber-50 border border-amber-200 rounded-md text-xs text-amber-900">
               Your account requires a password change before continuing. Your previous password hash will be replaced
-              immediately.
+              immediately and prior sessions will be revoked.
+            </div>
+          )}
+
+          {mustEnrollMfa && !forcedPasswordChange && (
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-md text-xs text-amber-900">
+              Organisation MFA policy ({securitySettings.mfaPolicy.replace(/_/g, ' ')}) requires TOTP MFA enrollment for
+              your role before protected LoanFAC endpoints can be accessed.
             </div>
           )}
 
@@ -288,7 +306,9 @@ export const MySecurityModal: React.FC<MySecurityModalProps> = ({
                 <div className="space-y-3">
                   <p className="text-xs text-slate-600 leading-relaxed">
                     Enroll an RFC 6238 TOTP authenticator app (such as Google Authenticator, FreeOTP, or Aegis) to
-                    require real server-verified 6-digit codes during sign-in.
+                    require real server-verified 6-digit codes during sign-in. TOTP secrets are encrypted at rest with
+                    AES-256-GCM using the external <span className="font-mono">LOS_TOTP_ENCRYPTION_KEY</span> environment
+                    variable.
                   </p>
                   <button
                     type="button"

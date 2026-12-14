@@ -191,6 +191,10 @@ export interface SecuritySettings {
 export interface BootstrapStatus {
   bootstrapped: boolean;
   bootstrapSecretRequired: boolean;
+  bootstrapSecretConfigured: boolean;
+  bootstrapConfigError?: string;
+  totpEncryptionKeyConfigured: boolean;
+  releaseBuild: boolean;
   dbEngine: 'postgres' | 'sqlite';
   environmentMode: 'LOCAL_ZERO_COST_DEV';
   securitySettings: SecuritySettings;
@@ -205,9 +209,11 @@ export type AuthEventType =
   | 'ACCOUNT_LOCKED'
   | 'ACCOUNT_UNLOCKED'
   | 'LOGOUT'
+  | 'SESSION_REVOKED'
   | 'MFA_ENROLLED'
   | 'MFA_VERIFIED'
   | 'MFA_FAILED'
+  | 'MFA_DECRYPT_FAILED'
   | 'MFA_DISABLED'
   | 'PASSWORD_CHANGED'
   | 'PASSWORD_RESET_INITIATED'
