@@ -8,6 +8,7 @@ import type {
   LoanUsage,
   OccupationType,
   PartyRecord,
+  ProductPolicyRule,
   TransactionType,
   UserAccount,
 } from '../../shared/types';
@@ -15,6 +16,7 @@ import { calculateFundingTotals, formatINR } from '../../shared/calculations';
 
 interface ApplicationFormTabProps {
   application: LoanApplication;
+  policy?: ProductPolicyRule;
   completeness: {
     scorePct: number;
     missingFields: string[];
@@ -92,6 +94,7 @@ export const ApplicationFormTab: React.FC<ApplicationFormTabProps> = ({
       tan: '',
       cin: '',
       occupation: 'Salaried',
+      businessVintageMonths: 0,
       qualification: '',
       designation: '',
       retirementAge: 60,
@@ -794,6 +797,16 @@ export const ApplicationFormTab: React.FC<ApplicationFormTabProps> = ({
                   disabled={isReadOnly}
                   value={activeParty.retirementAge}
                   onChange={(e) => updateParty({ retirementAge: Number(e.target.value) })}
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                />
+              </FormField>
+              <FormField label="Business / Employment Vintage (Months)">
+                <input
+                  type="number"
+                  min={0}
+                  disabled={isReadOnly}
+                  value={activeParty.businessVintageMonths ?? 0}
+                  onChange={(e) => updateParty({ businessVintageMonths: Number(e.target.value) })}
                   className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
                 />
               </FormField>

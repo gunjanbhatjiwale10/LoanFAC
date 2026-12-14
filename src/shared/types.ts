@@ -1,12 +1,18 @@
 export type LoanProduct =
-  | 'HOME_LOAN'
-  | 'COMMERCIAL_PROPERTY'
-  | 'LOAN_AGAINST_PROPERTY';
+  | 'LOAN_AGAINST_PROPERTY'
+  | 'BUSINESS_LOAN'
+  | 'PERSONAL_LOAN';
+
+export const ALL_LOAN_PRODUCTS: LoanProduct[] = [
+  'LOAN_AGAINST_PROPERTY',
+  'BUSINESS_LOAN',
+  'PERSONAL_LOAN',
+];
 
 export const LOAN_PRODUCT_LABELS: Record<LoanProduct, string> = {
-  HOME_LOAN: 'Home Loan',
-  COMMERCIAL_PROPERTY: 'Commercial Property Loan',
-  LOAN_AGAINST_PROPERTY: 'Loan Against Property',
+  LOAN_AGAINST_PROPERTY: 'Loan Against Property (LAP)',
+  BUSINESS_LOAN: 'Business Loan',
+  PERSONAL_LOAN: 'Personal Loan',
 };
 
 export type UserRole =
@@ -39,6 +45,13 @@ export const USER_ROLE_LABELS: Record<UserRole, string> = {
   SYSTEM_ADMIN: 'System Administrator',
   AUDITOR: 'Auditor',
 };
+
+export const DEVIATION_APPROVER_ROLES: UserRole[] = [
+  'BRANCH_MANAGER',
+  'CREDIT_MANAGER',
+  'REGIONAL_MANAGER',
+  'FINANCE_MANAGER',
+];
 
 export type ApplicationStatus =
   | 'DRAFT'
@@ -86,15 +99,21 @@ export const APPLICATION_STATUS_LABELS: Record<ApplicationStatus, string> = {
 export type WorkflowStageId =
   | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
 
-export const WORKFLOW_STAGES: { id: WorkflowStageId; name: string; owner: string; parallelGroup?: string }[] = [
+export const WORKFLOW_STAGES: {
+  id: WorkflowStageId;
+  name: string;
+  owner: string;
+  parallelGroup?: string;
+  isLegalTechnical?: boolean;
+}[] = [
   { id: 1, name: 'Lead Creation', owner: 'Sales' },
   { id: 2, name: 'Application Initiation', owner: 'Sales' },
   { id: 3, name: 'Application Submission', owner: 'Sales' },
   { id: 4, name: 'KYC & Document Verification', owner: 'Operations / KYC' },
   { id: 5, name: 'Financial Assessment', owner: 'Operations / Credit' },
   { id: 6, name: 'Credit Assessment', owner: 'Credit' },
-  { id: 7, name: 'Legal Assessment', owner: 'Legal', parallelGroup: 'Property Clearance' },
-  { id: 8, name: 'Technical Assessment', owner: 'Technical', parallelGroup: 'Property Clearance' },
+  { id: 7, name: 'Legal Assessment', owner: 'Legal', parallelGroup: 'Property Clearance', isLegalTechnical: true },
+  { id: 8, name: 'Technical Assessment', owner: 'Technical', parallelGroup: 'Property Clearance', isLegalTechnical: true },
   { id: 9, name: 'Credit Decision', owner: 'Authorised Approver' },
   { id: 10, name: 'Sanction', owner: 'Credit / Operations' },
   { id: 11, name: 'Documentation', owner: 'Operations / Legal' },
@@ -111,13 +130,15 @@ export type LoanUsage =
   | 'Improvement'
   | 'Business Expansion'
   | 'Working Capital'
+  | 'Personal / Consumer'
   | 'Others';
 
 export type TransactionType =
   | 'Resale'
   | 'Refinance'
   | 'Direct from Builder / Authority'
-  | 'Balance Transfer';
+  | 'Balance Transfer'
+  | 'Unsecured Fresh Facility';
 
 export interface UserAccount {
   id: string;
@@ -129,7 +150,7 @@ export interface UserAccount {
   products: LoanProduct[];
   status: 'ACTIVE' | 'INACTIVE' | 'LOCKED';
   mfaEnabled: boolean;
-  approvalLimitLakhs: number; // 0 for non-approvers & System Admin
+  approvalLimitLakhs: number;
   dsaCode?: string;
 }
 
@@ -180,7 +201,7 @@ export interface PartyRecord {
   partyType: 'APPLICANT' | 'CO_APPLICANT';
   relationshipToApplicant?: string;
   fullName: string;
-  fatherOrSpouseName: string; // S/o, W/o, D/o
+  fatherOrSpouseName: string;
   motherName: string;
   dob: string;
   age: number;
@@ -196,7 +217,6 @@ export interface PartyRecord {
   mobile: string;
   email: string;
   contactVerified: boolean;
-  // Identity / KYC
   pan: string;
   passportNo: string;
   voterId: string;
@@ -204,12 +224,11 @@ export interface PartyRecord {
   aadhaar: string;
   nregaCard: string;
   ckycNumber: string;
-  // Tax Identifiers
   tin: string;
   tan: string;
   cin: string;
-  // Employment & Income
   occupation: OccupationType;
+  businessVintageMonths: number;
   qualification: string;
   designation: string;
   retirementAge: number;
@@ -222,7 +241,6 @@ export interface PartyRecord {
   employerPhone: string;
   organisationType: string;
   industry: string;
-  // Income (Declared vs Assessed — FR-FIN-005)
   declaredMonthlyIncome: number;
   declaredOtherIncome: number;
   otherIncomeSource: string;
@@ -373,7 +391,7 @@ export interface LegalAssessment {
   assignedUserId: string;
   assignedUserName: string;
   slaDueAt: string;
-  status: 'PENDING' | 'IN_PROGRESS' | 'CLEARED' | 'DEFICIENT' | 'REJECTED';
+  status: 'PENDING' | 'IN_PROGRESS' | 'CLEARED' | 'DEFICIENT' | 'REJECTED' | 'BYPASSED';
   titleSearchClear: boolean;
   encumbranceChecked: boolean;
   chainOfTitleYears: number;
@@ -387,7 +405,7 @@ export interface TechnicalAssessment {
   assignedUserId: string;
   assignedUserName: string;
   slaDueAt: string;
-  status: 'PENDING' | 'IN_PROGRESS' | 'CLEARED' | 'DEFICIENT' | 'REJECTED';
+  status: 'PENDING' | 'IN_PROGRESS' | 'CLEARED' | 'DEFICIENT' | 'REJECTED' | 'BYPASSED';
   inspectionDate: string;
   sitePhotographsCount: number;
   assessedFairMarketValue: number;
@@ -397,6 +415,17 @@ export interface TechnicalAssessment {
   deficiencies: string;
   clearedBy?: string;
   clearedAt?: string;
+}
+
+export interface PolicyDeviationApproval {
+  approved: boolean;
+  mitigant: string;
+  approvedByUserId: string;
+  approvedByName: string;
+  approvedByRole: UserRole;
+  approvedAt: string;
+  policyVersion: string;
+  deviationCodesSnapshot: string[];
 }
 
 export interface CreditAssessmentRecord {
@@ -411,6 +440,7 @@ export interface CreditAssessmentRecord {
   creditManagerName?: string;
   recommendation?: 'RECOMMEND_APPROVE' | 'RECOMMEND_CONDITIONAL' | 'REFER_DEVIATION' | 'RECOMMEND_REJECT';
   recommendationNotes: string;
+  deviationApproval?: PolicyDeviationApproval;
   decision?: 'APPROVED' | 'CONDITIONAL_APPROVAL' | 'REFERRED' | 'REJECTED';
   decisionByUserId?: string;
   decisionByUserName?: string;
@@ -505,7 +535,6 @@ export interface LoanApplication {
   createdAt: string;
   updatedAt: string;
   version: number;
-  // Page 1 & 2 Form Data
   parties: PartyRecord[];
   existingLoans: ExistingLoanLiability[];
   bankAccounts: BankAccountRecord[];
@@ -523,7 +552,6 @@ export interface LoanApplication {
   references: ReferenceRecord[];
   acknowledgement: AcknowledgementRecord;
   consent: ConsentRecord;
-  // Downstream Origination Modules
   documents: DocumentItem[];
   externalChecks: ExternalCheckRecord[];
   creditAssessment: CreditAssessmentRecord;
@@ -542,7 +570,10 @@ export interface ProductPolicyRule {
   status: 'PLACEHOLDER_UNAPPROVED' | 'APPROVED';
   maxFoirPct: number;
   maxLtvPct: number;
-  minBureauScore: number;
+  minCibilScore: number;
+  minBusinessVintageMonths: number;
+  requireLegalTechnical: boolean;
+  deviationApprovalRole: UserRole;
   baseInterestRatePct: number;
   minAgeYears: number;
   maxAgeAtMaturitySalaried: number;
@@ -572,7 +603,21 @@ export interface AuditEvent {
   actorName: string;
   actorRole: UserRole;
   action: string;
-  entityType: 'AUTH' | 'LEAD' | 'APPLICATION' | 'DOCUMENT' | 'INTEGRATION' | 'CREDIT' | 'LEGAL' | 'TECHNICAL' | 'SANCTION' | 'DISBURSEMENT' | 'POLICY' | 'USER' | 'REPORT';
+  entityType:
+    | 'AUTH'
+    | 'LEAD'
+    | 'APPLICATION'
+    | 'DOCUMENT'
+    | 'INTEGRATION'
+    | 'CREDIT'
+    | 'DEVIATION'
+    | 'LEGAL'
+    | 'TECHNICAL'
+    | 'SANCTION'
+    | 'DISBURSEMENT'
+    | 'POLICY'
+    | 'USER'
+    | 'REPORT';
   entityId: string;
   summary: string;
   before?: string;

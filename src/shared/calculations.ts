@@ -1,12 +1,13 @@
-import type {
-  DocumentItem,
-  FundingRequirement,
-  FundingSources,
-  LoanApplication,
-  LoanProduct,
-  OccupationType,
-  ProductPolicyRule,
-  UserRole,
+import {
+  USER_ROLE_LABELS,
+  type DocumentItem,
+  type FundingRequirement,
+  type FundingSources,
+  type LoanApplication,
+  type LoanProduct,
+  type OccupationType,
+  type ProductPolicyRule,
+  type UserRole,
 } from './types';
 
 export interface AmortizationRow {
@@ -18,6 +19,15 @@ export interface AmortizationRow {
   closingBalance: number;
 }
 
+export interface PolicyDeviationItem {
+  code: string;
+  metric: string;
+  actual: string;
+  threshold: string;
+  severity: 'MODERATE' | 'MAJOR';
+  requiredAuthority: string;
+}
+
 export interface EligibilityEvaluation {
   eligibleMonthlyIncome: number;
   existingMonthlyObligations: number;
@@ -25,27 +35,26 @@ export interface EligibilityEvaluation {
   totalMonthlyObligations: number;
   foirPct: number;
   eligiblePropertyValue: number;
-  ltvPct: number;
+  ltvPct: number | null;
+  businessVintageMonths: number;
   totalFundingRequirement: number;
   totalFundingSources: number;
   fundingVariance: number;
   applicantAgeAtMaturity: number;
   maxAllowedAgeAtMaturity: number;
-  deviations: {
-    code: string;
-    metric: string;
-    actual: string;
-    threshold: string;
-    severity: 'MODERATE' | 'MAJOR';
-    requiredAuthority: string;
-  }[];
+  requireLegalTechnical: boolean;
+  deviations: PolicyDeviationItem[];
+  hasPolicyDeviation: boolean;
+  deviationApprovalRole: UserRole;
+  deviationApproved: boolean;
+  sanctionLockedByDeviation: boolean;
   requiredApprovalRole: UserRole;
   policyApproved: boolean;
   automatedDecisionBlocked: boolean;
 }
 
 /**
- * Standard reducing-balance EMI calculation (Section 8)
+ * Standard reducing-balance EMI calculation
  */
 export function calculateEMI(principal: number, annualRatePct: number, tenureMonths: number): number {
   if (principal <= 0 || tenureMonths <= 0) return 0;
@@ -132,17 +141,19 @@ export function evaluateEligibility(
       ? Number(((totalMonthlyObligations / eligibleMonthlyIncome) * 100).toFixed(2))
       : 100;
 
-  // Valuation basis: use Technical Assessed Fair Market Value if available, otherwise declared market value
+  // Valuation basis for secured products
   const declaredPropVal = app.properties.reduce((s, p) => s + (Number(p.declaredMarketValue) || 0), 0);
   const eligiblePropertyValue =
     app.technicalAssessment.assessedFairMarketValue > 0
       ? app.technicalAssessment.assessedFairMarketValue
       : declaredPropVal;
 
-  const ltvPct =
-    eligiblePropertyValue > 0
+  const isLtvApplicable = policy.requireLegalTechnical || policy.maxLtvPct > 0;
+  const ltvPct = isLtvApplicable
+    ? eligiblePropertyValue > 0
       ? Number(((principal / eligiblePropertyValue) * 100).toFixed(2))
-      : 100;
+      : 100
+    : null;
 
   const { totalRequirement, totalSources, variance } = calculateFundingTotals(
     app.fundingRequirement,
@@ -151,13 +162,15 @@ export function evaluateEligibility(
 
   const primary = app.parties[0];
   const ageNow = primary?.age || 35;
+  const businessVintageMonths = Number(primary?.businessVintageMonths || 0);
   const applicantAgeAtMaturity = Number((ageNow + tenure / 12).toFixed(1));
   const maxAllowedAgeAtMaturity =
     primary?.occupation === 'Salaried'
       ? policy.maxAgeAtMaturitySalaried
       : policy.maxAgeAtMaturitySelfEmployed;
 
-  const deviations: EligibilityEvaluation['deviations'] = [];
+  const deviations: PolicyDeviationItem[] = [];
+  const devAuthLabel = USER_ROLE_LABELS[policy.deviationApprovalRole];
 
   if (foirPct > policy.maxFoirPct) {
     const excess = foirPct - policy.maxFoirPct;
@@ -167,11 +180,11 @@ export function evaluateEligibility(
       actual: `${foirPct.toFixed(1)}%`,
       threshold: `Max ${policy.maxFoirPct}%`,
       severity: excess > 5 ? 'MAJOR' : 'MODERATE',
-      requiredAuthority: excess > 5 ? 'Regional Manager' : 'Credit Manager',
+      requiredAuthority: devAuthLabel,
     });
   }
 
-  if (ltvPct > policy.maxLtvPct) {
+  if (isLtvApplicable && ltvPct !== null && policy.maxLtvPct > 0 && ltvPct > policy.maxLtvPct) {
     const excess = ltvPct - policy.maxLtvPct;
     deviations.push({
       code: 'DEV-LTV',
@@ -179,21 +192,35 @@ export function evaluateEligibility(
       actual: `${ltvPct.toFixed(1)}%`,
       threshold: `Max ${policy.maxLtvPct}%`,
       severity: excess > 5 ? 'MAJOR' : 'MODERATE',
-      requiredAuthority: 'Regional Manager',
+      requiredAuthority: devAuthLabel,
     });
   }
 
   if (
     app.creditAssessment.bureauScore !== null &&
-    app.creditAssessment.bureauScore < policy.minBureauScore
+    app.creditAssessment.bureauScore < policy.minCibilScore
   ) {
     deviations.push({
-      code: 'DEV-BUREAU',
-      metric: 'Credit Bureau Score',
+      code: 'DEV-CIBIL',
+      metric: 'CIBIL / Credit Score',
       actual: `${app.creditAssessment.bureauScore}`,
-      threshold: `Min ${policy.minBureauScore}`,
+      threshold: `Min ${policy.minCibilScore}`,
       severity: 'MAJOR',
-      requiredAuthority: 'Regional Manager',
+      requiredAuthority: devAuthLabel,
+    });
+  }
+
+  if (
+    policy.minBusinessVintageMonths > 0 &&
+    businessVintageMonths < policy.minBusinessVintageMonths
+  ) {
+    deviations.push({
+      code: 'DEV-VINTAGE',
+      metric: 'Business Vintage',
+      actual: `${businessVintageMonths} mos`,
+      threshold: `Min ${policy.minBusinessVintageMonths} mos`,
+      severity: 'MODERATE',
+      requiredAuthority: devAuthLabel,
     });
   }
 
@@ -204,7 +231,7 @@ export function evaluateEligibility(
       actual: `${applicantAgeAtMaturity} yrs`,
       threshold: `Max ${maxAllowedAgeAtMaturity} yrs`,
       severity: 'MODERATE',
-      requiredAuthority: 'Regional Manager',
+      requiredAuthority: devAuthLabel,
     });
   }
 
@@ -215,7 +242,7 @@ export function evaluateEligibility(
       actual: `${tenure} mos`,
       threshold: `Max ${policy.maxTenureMonths} mos`,
       severity: 'MODERATE',
-      requiredAuthority: 'Regional Manager',
+      requiredAuthority: devAuthLabel,
     });
   }
 
@@ -226,27 +253,30 @@ export function evaluateEligibility(
       actual: formatINR(principal),
       threshold: `Max ₹${policy.maxLoanAmountLakhs}L`,
       severity: 'MAJOR',
-      requiredAuthority: 'Regional Manager',
+      requiredAuthority: devAuthLabel,
     });
   }
 
-  if (Math.abs(variance) > policy.maxFundingVarianceAmount && totalRequirement > 0) {
-    deviations.push({
-      code: 'DEV-FUND',
-      metric: 'Funding Reconciliation',
-      actual: `Variance ${formatINR(variance)}`,
-      threshold: `Within ±${formatINR(policy.maxFundingVarianceAmount)}`,
-      severity: 'MODERATE',
-      requiredAuthority: 'Credit Manager',
-    });
-  }
+  const hasPolicyDeviation = deviations.length > 0;
+  const currentCodes = deviations.map((d) => d.code);
+  const existingDevApproval = app.creditAssessment.deviationApproval;
+  const deviationApproved = Boolean(
+    hasPolicyDeviation &&
+      existingDevApproval?.approved &&
+      existingDevApproval.approvedByRole === policy.deviationApprovalRole &&
+      existingDevApproval.mitigant.trim().length >= 5 &&
+      currentCodes.every((code) => existingDevApproval.deviationCodesSnapshot.includes(code))
+  );
 
-  const hasMajor = deviations.some((d) => d.severity === 'MAJOR');
+  const sanctionLockedByDeviation = hasPolicyDeviation && !deviationApproved;
+
   const loanLakhs = principal / 100000;
   let requiredApprovalRole: UserRole = 'CREDIT_MANAGER';
-  if (hasMajor || loanLakhs > 100) {
+  if (hasPolicyDeviation) {
+    requiredApprovalRole = policy.deviationApprovalRole;
+  } else if (loanLakhs > 100) {
     requiredApprovalRole = 'REGIONAL_MANAGER';
-  } else if (loanLakhs <= 35 && deviations.length === 0) {
+  } else if (loanLakhs <= 35) {
     requiredApprovalRole = 'BRANCH_MANAGER';
   }
 
@@ -258,12 +288,18 @@ export function evaluateEligibility(
     foirPct,
     eligiblePropertyValue,
     ltvPct,
+    businessVintageMonths,
     totalFundingRequirement: totalRequirement,
     totalFundingSources: totalSources,
     fundingVariance: variance,
     applicantAgeAtMaturity,
     maxAllowedAgeAtMaturity,
+    requireLegalTechnical: policy.requireLegalTechnical,
     deviations,
+    hasPolicyDeviation,
+    deviationApprovalRole: policy.deviationApprovalRole,
+    deviationApproved,
+    sanctionLockedByDeviation,
     requiredApprovalRole,
     policyApproved: policy.status === 'APPROVED',
     automatedDecisionBlocked: policy.status !== 'APPROVED' || !policy.allowAutomatedFinalApproval,
@@ -271,15 +307,19 @@ export function evaluateEligibility(
 }
 
 /**
- * FR-APP-008: Application completeness & outstanding fields/documents
+ * Application completeness & outstanding fields/documents
  */
-export function calculateCompleteness(app: LoanApplication): {
+export function calculateCompleteness(
+  app: LoanApplication,
+  policy?: ProductPolicyRule
+): {
   scorePct: number;
   missingFields: string[];
   missingMandatoryDocs: string[];
 } {
   const missingFields: string[] = [];
   const primary = app.parties[0];
+  const requiresProperty = policy ? policy.requireLegalTechnical : app.product === 'LOAN_AGAINST_PROPERTY';
 
   if (!primary) {
     missingFields.push('Primary Applicant Identity');
@@ -300,8 +340,8 @@ export function calculateCompleteness(app: LoanApplication): {
   if (!app.requestedAmount || app.requestedAmount <= 0) missingFields.push('Requested Loan Amount');
   if (!app.requestedTenureMonths || app.requestedTenureMonths <= 0) missingFields.push('Requested Tenure');
   if (app.bankAccounts.length === 0) missingFields.push('At Least One Bank Account');
-  if (app.properties.length === 0 || !app.properties[0].address.trim()) {
-    missingFields.push('Property Address & Details');
+  if (requiresProperty && (app.properties.length === 0 || !app.properties[0].address.trim())) {
+    missingFields.push('Collateral Property Address & Details');
   }
   if (app.references.filter((r) => r.name.trim() && r.mobile.trim()).length < 2) {
     missingFields.push('Two Unrelated References');
@@ -314,7 +354,7 @@ export function calculateCompleteness(app: LoanApplication): {
     .filter((d) => d.mandatory && d.versions.length === 0)
     .map((d) => d.docType);
 
-  const totalChecks = 13 + app.documents.filter((d) => d.mandatory).length;
+  const totalChecks = (requiresProperty ? 13 : 12) + app.documents.filter((d) => d.mandatory).length;
   const completedChecks = Math.max(0, totalChecks - missingFields.length - missingMandatoryDocs.length);
   const scorePct = totalChecks > 0 ? Math.round((completedChecks / totalChecks) * 100) : 100;
 
@@ -322,7 +362,7 @@ export function calculateCompleteness(app: LoanApplication): {
 }
 
 /**
- * FR-DOC-001: Dynamic document checklist by product & applicant occupation
+ * Dynamic document checklist by product & applicant occupation
  */
 export function generateDynamicChecklist(
   product: LoanProduct,
@@ -359,22 +399,22 @@ export function generateDynamicChecklist(
       ocrStatus: 'NOT_RUN',
       ocrExtractions: [],
     },
-    {
+  ];
+
+  if (product === 'LOAN_AGAINST_PROPERTY') {
+    base.push({
       category: 'PROPERTY',
-      docType:
-        product === 'LOAN_AGAINST_PROPERTY'
-          ? 'Existing Title Deed & Chain of Ownership'
-          : 'Sale Agreement / Allotment Letter & Title Chain',
+      docType: 'Existing Title Deed & Chain of Ownership',
       mandatory: true,
       linkedEntity: 'PROPERTY',
       status: 'PENDING',
       versions: [],
       ocrStatus: 'NOT_RUN',
       ocrExtractions: [],
-    },
-  ];
+    });
+  }
 
-  if (occupation === 'Salaried') {
+  if (occupation === 'Salaried' || product === 'PERSONAL_LOAN') {
     base.push(
       {
         category: 'INCOME_SALARIED',
@@ -411,7 +451,7 @@ export function generateDynamicChecklist(
       },
       {
         category: 'INCOME_SELF_EMPLOYED',
-        docType: 'GST Registration & Latest 12M Returns / Shop Act',
+        docType: 'GST Registration & Latest 12M Returns / Business Vintage Proof',
         mandatory: true,
         linkedEntity: 'APPLICANT',
         status: 'PENDING',
@@ -422,19 +462,6 @@ export function generateDynamicChecklist(
     );
   }
 
-  if (product === 'COMMERCIAL_PROPERTY') {
-    base.push({
-      category: 'PROPERTY',
-      docType: 'Commercial Zoning Approval & Municipal Sanction Plan',
-      mandatory: true,
-      linkedEntity: 'PROPERTY',
-      status: 'PENDING',
-      versions: [],
-      ocrStatus: 'NOT_RUN',
-      ocrExtractions: [],
-    });
-  }
-
   return base.map((item, idx) => ({
     ...item,
     id: `DOC-${idx + 1}-${Date.now().toString(36)}`,
@@ -442,7 +469,7 @@ export function generateDynamicChecklist(
 }
 
 /**
- * Role-based PII masking helpers (Section 14)
+ * Role-based PII masking helpers
  */
 export function canViewUnmaskedPII(role: UserRole): boolean {
   return (
@@ -462,7 +489,6 @@ export function maskPAN(pan: string, role: UserRole): string {
 }
 
 export function maskAadhaar(aadhaar: string): string {
-  // Always mask first 8 digits per Aadhaar regulatory restrictions (Section 14)
   if (!aadhaar) return '—';
   const digits = aadhaar.replace(/\D/g, '');
   if (digits.length < 4) return 'XXXX-XXXX-XXXX';

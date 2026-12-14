@@ -71,7 +71,7 @@ export default function App() {
         if (!cfg.passcodeEnforced) {
           const sess = await apiRequest<{ token: string; user: UserAccount }>(
             '/api/auth/sandbox-session',
-            { method: 'POST', body: { userId: 'USR-BM-01' }, skipAuth: true }
+            { method: 'POST', body: { userId: 'USR-CRED-01' }, skipAuth: true }
           );
           if (!active) return;
           setAuthToken(sess.token);

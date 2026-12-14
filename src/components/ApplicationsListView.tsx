@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowUpRight, Search } from 'lucide-react';
 import {
+  ALL_LOAN_PRODUCTS,
   APPLICATION_STATUS_LABELS,
   LOAN_PRODUCT_LABELS,
   type LoanApplication,
@@ -47,7 +48,7 @@ export const ApplicationsListView: React.FC<ApplicationsListViewProps> = ({
           Loan Applications Queue
         </h1>
         <p className="text-sm text-slate-600 mt-1">
-          End-to-end origination pipeline across Home Loan, Commercial Property Purchase Loan, and Loan Against Property.
+          End-to-end origination pipeline across Loan Against Property (LAP), Business Loan, and Personal Loan.
         </p>
       </div>
 
@@ -84,9 +85,11 @@ export const ApplicationsListView: React.FC<ApplicationsListViewProps> = ({
             className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-md"
           >
             <option value="ALL">All Loan Products</option>
-            <option value="HOME_LOAN">Home Loan</option>
-            <option value="COMMERCIAL_PROPERTY">Commercial Property Loan</option>
-            <option value="LOAN_AGAINST_PROPERTY">Loan Against Property</option>
+            {ALL_LOAN_PRODUCTS.map((p) => (
+              <option key={p} value={p}>
+                {LOAN_PRODUCT_LABELS[p]}
+              </option>
+            ))}
           </select>
 
           <div className="relative">

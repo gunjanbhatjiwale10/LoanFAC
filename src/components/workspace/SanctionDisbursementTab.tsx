@@ -1,22 +1,27 @@
 import React, { useState } from 'react';
-import { CheckCircle2, FileCheck2, IndianRupee, Printer } from 'lucide-react';
+import { CheckCircle2, FileCheck2, IndianRupee, Lock, Printer } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import {
   LOAN_PRODUCT_LABELS,
   USER_ROLE_LABELS,
   type LoanApplication,
+  type ProductPolicyRule,
   type UserAccount,
 } from '../../shared/types';
-import { formatINR } from '../../shared/calculations';
+import { formatINR, type EligibilityEvaluation } from '../../shared/calculations';
 
 interface SanctionDisbursementTabProps {
   application: LoanApplication;
+  policy: ProductPolicyRule;
+  eligibility: EligibilityEvaluation;
   currentUser: UserAccount;
   onUpdated: () => Promise<void>;
 }
 
 export const SanctionDisbursementTab: React.FC<SanctionDisbursementTabProps> = ({
   application,
+  policy,
+  eligibility,
   currentUser,
   onUpdated,
 }) => {
@@ -137,19 +142,32 @@ export const SanctionDisbursementTab: React.FC<SanctionDisbursementTabProps> = (
       {/* Sanction Generation or Summary */}
       {!sanction ? (
         <div className="bg-white border border-slate-200 rounded-lg p-8 text-center space-y-3">
-          <FileCheck2 className="w-8 h-8 text-slate-400 mx-auto" />
+          {eligibility.sanctionLockedByDeviation ? (
+            <Lock className="w-8 h-8 text-red-700 mx-auto" />
+          ) : (
+            <FileCheck2 className="w-8 h-8 text-slate-400 mx-auto" />
+          )}
           <h3 className="font-display text-base font-semibold text-slate-900">
-            Sanction Not Yet Issued
+            {eligibility.sanctionLockedByDeviation
+              ? 'Sanction Locked by Policy Deviation'
+              : 'Sanction Not Yet Issued'}
           </h3>
-          <p className="text-xs text-slate-600 max-w-md mx-auto">
-            A formal Sanction Record can be generated once an Authorised Credit Approver records an Approved or Conditional Approval decision (Current status: {application.status}).
-          </p>
+          {eligibility.sanctionLockedByDeviation ? (
+            <p className="text-xs text-red-700 max-w-lg mx-auto">
+              This application breaches active policy_rules thresholds ({eligibility.deviations.map((d) => d.code).join(', ')}). Sanction issuance is locked until{' '}
+              <strong>{USER_ROLE_LABELS[policy.deviationApprovalRole]}</strong> logs a mitigant and approves the policy deviation in the Financials &amp; Credit tab.
+            </p>
+          ) : (
+            <p className="text-xs text-slate-600 max-w-md mx-auto">
+              A formal Sanction Record can be generated once an Authorised Credit Approver records an Approved or Conditional Approval decision (Current status: {application.status}).
+            </p>
+          )}
           {!isReadOnly && (
             <button
               type="button"
-              disabled={busy === 'SANCTION'}
+              disabled={busy === 'SANCTION' || eligibility.sanctionLockedByDeviation}
               onClick={handleGenerateSanction}
-              className="mt-2 inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50"
+              className="mt-2 inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <span>{busy === 'SANCTION' ? 'Generating...' : 'Generate Sanction Record & Letter'}</span>
             </button>

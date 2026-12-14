@@ -25,6 +25,7 @@ export interface DashboardData {
     pendingLegal: number;
     pendingTechnical: number;
     pendingDisbursementApproval: number;
+    openDeviationsCount?: number;
     openDecisionsPending: number;
   };
   byProduct: {
@@ -189,8 +190,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {perspective === 'CREDIT' && (
           <>
             <KpiCell label="In Credit Assessment" value={String(recentApplications.filter((a) => a.status === 'CREDIT_ASSESSMENT' || a.status === 'PENDING_CREDIT').length)} sub="Awaiting credit decision" />
+            <KpiCell label="Open Policy Deviations" value={String(kpis.openDeviationsCount ?? 0)} sub="Sanction locked awaiting mitigant" alert={(kpis.openDeviationsCount ?? 0) > 0} />
             <KpiCell label="Sanctioned Value" value={formatLakhsOrCrores(kpis.totalSanctionedAmount)} sub="Within approved authority" />
-            <KpiCell label="Policy Sign-Offs Pending" value={String(kpis.openDecisionsPending)} sub="OD-002 / OD-003 governance" />
             <KpiCell label="Total Pipeline" value={formatLakhsOrCrores(kpis.totalRequestedVolume)} sub="Across 3 loan products" />
           </>
         )}
@@ -253,7 +254,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               Product-Wise Portfolio
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 mb-4">
-              Home Loan, Commercial Property Purchase Loan, and Loan Against Property
+              Loan Against Property (LAP), Business Loan, and Personal Loan
             </p>
 
             <div className="overflow-x-auto">
@@ -358,25 +359,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       {APPLICATION_STATUS_LABELS[app.status]}
                     </td>
                     <td className="px-4 py-3.5 text-xs whitespace-nowrap">
-                      <span
-                        className={
-                          app.legalAssessment.status === 'CLEARED'
-                            ? 'text-emerald-700 font-medium'
-                            : 'text-slate-600'
-                        }
-                      >
-                        L: {app.legalAssessment.status}
-                      </span>
-                      <span className="text-slate-300 mx-1.5">/</span>
-                      <span
-                        className={
-                          app.technicalAssessment.status === 'CLEARED'
-                            ? 'text-emerald-700 font-medium'
-                            : 'text-slate-600'
-                        }
-                      >
-                        T: {app.technicalAssessment.status}
-                      </span>
+                      {app.legalAssessment.status === 'BYPASSED' &&
+                      app.technicalAssessment.status === 'BYPASSED' ? (
+                        <span className="text-slate-400">Bypassed (Unsecured)</span>
+                      ) : (
+                        <>
+                          <span
+                            className={
+                              app.legalAssessment.status === 'CLEARED'
+                                ? 'text-emerald-700 font-medium'
+                                : 'text-slate-600'
+                            }
+                          >
+                            L: {app.legalAssessment.status}
+                          </span>
+                          <span className="text-slate-300 mx-1.5">/</span>
+                          <span
+                            className={
+                              app.technicalAssessment.status === 'CLEARED'
+                                ? 'text-emerald-700 font-medium'
+                                : 'text-slate-600'
+                            }
+                          >
+                            T: {app.technicalAssessment.status}
+                          </span>
+                        </>
+                      )}
                     </td>
                     <td className="px-4 py-3.5 text-xs whitespace-nowrap">
                       <span

@@ -1,5 +1,13 @@
 import React, { useState } from 'react';
-import { AlertTriangle, Calculator, Play, RefreshCw, ShieldAlert } from 'lucide-react';
+import {
+  AlertTriangle,
+  Calculator,
+  CheckCircle2,
+  Lock,
+  Play,
+  RefreshCw,
+  ShieldAlert,
+} from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import {
   USER_ROLE_LABELS,
@@ -74,8 +82,12 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
     application.creditAssessment.recommendationNotes || ''
   );
 
+  const [mitigantText, setMitigantText] = useState(
+    application.creditAssessment.deviationApproval?.mitigant || ''
+  );
+
   const [decision, setDecision] = useState<'APPROVED' | 'CONDITIONAL_APPROVAL' | 'REFERRED' | 'REJECTED'>(
-    'APPROVED'
+    eligibility.sanctionLockedByDeviation ? 'REJECTED' : 'APPROVED'
   );
   const [decisionReason, setDecisionReason] = useState('');
   const [simulateTimeout, setSimulateTimeout] = useState(false);
@@ -108,10 +120,15 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
     setRecommendedAmount(application.creditAssessment.recommendedLoanAmount || application.requestedAmount);
     setProposedRate(application.creditAssessment.proposedInterestRatePct || policy.baseInterestRatePct);
     setProposedTenure(application.creditAssessment.proposedTenureMonths || application.requestedTenureMonths);
-  }, [application.id, application.updatedAt]);
+    setMitigantText(application.creditAssessment.deviationApproval?.mitigant || '');
+  }, [application.id, application.updatedAt, policy.version]);
 
   const isReadOnly = currentUser.role === 'AUDITOR';
   const amortizationRows = generateAmortizationPreview(recommendedAmount, proposedRate, proposedTenure, 12);
+  const isAuthorizedDeviationApprover = currentUser.role === policy.deviationApprovalRole;
+  const approvalLockedByDeviation =
+    eligibility.sanctionLockedByDeviation &&
+    (decision === 'APPROVED' || decision === 'CONDITIONAL_APPROVAL');
 
   const triggerIntegration = async (
     providerCategory: ExternalCheckRecord['providerCategory'],
@@ -179,6 +196,31 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
     }
   };
 
+  const approveDeviation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    setBusy('DEVIATION_APPROVAL');
+    try {
+      await apiRequest(`/api/applications/${application.id}/deviation-approval`, {
+        method: 'POST',
+        body: { mitigant: mitigantText },
+      });
+      setDecision('APPROVED');
+      setFeedback({
+        type: 'ok',
+        text: 'Policy deviation mitigant recorded and approved. Credit Approval & Sanction gate is now unlocked.',
+      });
+      await onUpdated();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Deviation approval denied.',
+      });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const recordCreditDecision = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
@@ -212,19 +254,22 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
         </div>
       )}
 
-      {/* Eligibility & Policy Evaluation Strip (Section 8) */}
+      {/* Eligibility & Policy Evaluation Strip */}
       <section className="bg-white border border-slate-200 rounded-lg">
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900">
-              Configurable Eligibility &amp; Underwriting Engine
+              Live Policy Evaluation &amp; Underwriting Engine
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Policy Version: <span className="font-mono">{policy.version}</span> · Status:{' '}
-              <span className={policy.status === 'APPROVED' ? 'text-emerald-700 font-medium' : 'text-amber-700 font-medium'}>
-                {policy.status === 'APPROVED' ? 'Approved Policy' : 'Placeholder (Pending OD-002 Sign-off)'}
+              Active Policy: <span className="font-mono">{policy.version}</span> · Deviation Authority:{' '}
+              <span className="font-medium text-slate-800">
+                {USER_ROLE_LABELS[policy.deviationApprovalRole]}
               </span>
-              {' · '}Automated Final Approval: <span className="font-medium text-slate-800">Blocked (Human Oversight Mandatory)</span>
+              {' · '}Legal &amp; Tech:{' '}
+              <span className="font-medium text-slate-800">
+                {policy.requireLegalTechnical ? 'Required (Stages 7–8)' : 'Bypassed by Policy'}
+              </span>
             </p>
           </div>
           <button
@@ -246,50 +291,159 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
           />
           <MetricCell
             label="Calculated LTV"
-            value={`${eligibility.ltvPct.toFixed(1)}%`}
-            sub={`Policy Max: ${policy.maxLtvPct}%`}
-            warn={eligibility.ltvPct > policy.maxLtvPct}
+            value={eligibility.ltvPct !== null ? `${eligibility.ltvPct.toFixed(1)}%` : 'N/A'}
+            sub={
+              policy.requireLegalTechnical
+                ? `Policy Max: ${policy.maxLtvPct}%`
+                : 'Unsecured — LTV Bypassed'
+            }
+            warn={
+              eligibility.ltvPct !== null &&
+              policy.maxLtvPct > 0 &&
+              eligibility.ltvPct > policy.maxLtvPct
+            }
+          />
+          <MetricCell
+            label="CIBIL Score"
+            value={
+              application.creditAssessment.bureauScore !== null
+                ? String(application.creditAssessment.bureauScore)
+                : 'Pending'
+            }
+            sub={`Policy Min: ${policy.minCibilScore}`}
+            warn={
+              application.creditAssessment.bureauScore !== null &&
+              application.creditAssessment.bureauScore < policy.minCibilScore
+            }
+          />
+          <MetricCell
+            label="Business Vintage"
+            value={
+              eligibility.businessVintageMonths > 0
+                ? `${eligibility.businessVintageMonths} mos`
+                : 'N/A'
+            }
+            sub={
+              policy.minBusinessVintageMonths > 0
+                ? `Policy Min: ${policy.minBusinessVintageMonths} mos`
+                : 'Not Required'
+            }
+            warn={
+              policy.minBusinessVintageMonths > 0 &&
+              eligibility.businessVintageMonths < policy.minBusinessVintageMonths
+            }
           />
           <MetricCell
             label="Proposed Monthly EMI"
             value={formatINR(eligibility.proposedEmi)}
             sub={`${proposedRate}% p.a. · ${proposedTenure}m`}
           />
-          <MetricCell
-            label="Credit Bureau Score"
-            value={application.creditAssessment.bureauScore ? String(application.creditAssessment.bureauScore) : 'Pending'}
-            sub={`Policy Min: ${policy.minBureauScore}`}
-            warn={
-              application.creditAssessment.bureauScore !== null &&
-              application.creditAssessment.bureauScore < policy.minBureauScore
-            }
-          />
-          <MetricCell
-            label="Age at Maturity"
-            value={`${eligibility.applicantAgeAtMaturity} yrs`}
-            sub={`Max ${eligibility.maxAllowedAgeAtMaturity} yrs · Auth: ${USER_ROLE_LABELS[eligibility.requiredApprovalRole]}`}
-            warn={eligibility.applicantAgeAtMaturity > eligibility.maxAllowedAgeAtMaturity}
-          />
         </div>
 
-        {/* Deviations Alert List (FR-CRED-006) */}
-        {eligibility.deviations.length > 0 && (
-          <div className="px-6 py-4 border-t border-slate-200 bg-amber-50/40 space-y-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-amber-900">
-              <AlertTriangle className="w-4 h-4" />
-              <span>
-                {eligibility.deviations.length} Policy Deviation(s) Flagged — Routed to{' '}
-                {USER_ROLE_LABELS[eligibility.requiredApprovalRole]}
+        {/* Policy Deviation & Mitigant Approval Gate */}
+        {eligibility.hasPolicyDeviation && (
+          <div
+            className={`px-6 py-5 border-t border-slate-200 space-y-4 ${
+              eligibility.sanctionLockedByDeviation ? 'bg-amber-50/50' : 'bg-emerald-50/40'
+            }`}
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold">
+                {eligibility.sanctionLockedByDeviation ? (
+                  <>
+                    <Lock className="w-4 h-4 text-red-700 shrink-0" />
+                    <span className="text-red-800">
+                      Policy Deviation Flagged ({eligibility.deviations.length}) — Sanction Approval Locked
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span className="text-emerald-800">
+                      Policy Deviation Approved — Sanction Gate Unlocked
+                    </span>
+                  </>
+                )}
+              </div>
+              <span className="text-xs text-slate-600">
+                Configured Authority:{' '}
+                <strong className="text-slate-900">
+                  {USER_ROLE_LABELS[policy.deviationApprovalRole]}
+                </strong>
               </span>
             </div>
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
               {eligibility.deviations.map((d) => (
                 <div key={d.code} className="text-slate-700">
                   <span className="font-mono font-semibold text-amber-900">{d.code}</span> · {d.metric}:{' '}
-                  <strong className="font-mono">{d.actual}</strong> vs {d.threshold} ({d.severity} · {d.requiredAuthority})
+                  <strong className="font-mono text-red-700">{d.actual}</strong> vs {d.threshold} ({d.severity})
                 </div>
               ))}
             </div>
+
+            {/* Approved Mitigant Record */}
+            {eligibility.deviationApproved && application.creditAssessment.deviationApproval && (
+              <div className="pt-3 border-t border-emerald-200 text-xs text-emerald-900 space-y-1">
+                <div>
+                  <strong>Logged Mitigant:</strong> {application.creditAssessment.deviationApproval.mitigant}
+                </div>
+                <div className="text-[11px] text-emerald-800 font-mono">
+                  Approved by {application.creditAssessment.deviationApproval.approvedByName} (
+                  {USER_ROLE_LABELS[application.creditAssessment.deviationApproval.approvedByRole]}) on{' '}
+                  {new Date(application.creditAssessment.deviationApproval.approvedAt).toLocaleString()}
+                </div>
+              </div>
+            )}
+
+            {/* Mitigant Logging & Deviation Approval Form when Locked */}
+            {eligibility.sanctionLockedByDeviation && !isReadOnly && (
+              <div className="pt-3 border-t border-amber-200/80">
+                {isAuthorizedDeviationApprover ? (
+                  <form onSubmit={approveDeviation} className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Log Policy Deviation Mitigant (Required by {USER_ROLE_LABELS[policy.deviationApprovalRole]} to Unlock Sanction) *
+                      </label>
+                      <textarea
+                        required
+                        minLength={10}
+                        rows={2}
+                        value={mitigantText}
+                        onChange={(e) => setMitigantText(e.target.value)}
+                        placeholder="Document compensating strengths (e.g., strong GST cash-flow coverage, high average bank balance, low existing DPD, or co-applicant liquidity)..."
+                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-3 flex-wrap">
+                      <span className="text-[11px] text-slate-600">
+                        Signed in as <strong>{currentUser.name}</strong> ({USER_ROLE_LABELS[currentUser.role]})
+                      </span>
+                      <button
+                        type="submit"
+                        disabled={busy === 'DEVIATION_APPROVAL'}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#0B1F3A] hover:bg-slate-800 rounded-md disabled:opacity-50"
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        <span>
+                          {busy === 'DEVIATION_APPROVAL'
+                            ? 'Recording Approval...'
+                            : 'Log Mitigant & Approve Deviation'}
+                        </span>
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="flex items-center gap-2 text-xs text-amber-900">
+                    <ShieldAlert className="w-4 h-4 shrink-0" />
+                    <span>
+                      Sanction approval is locked until a user with role{' '}
+                      <strong>{USER_ROLE_LABELS[policy.deviationApprovalRole]}</strong> logs a mitigant and approves this deviation. Use the top-right persona switcher to switch roles.
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -588,7 +742,7 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
         </div>
       </section>
 
-      {/* Credit Decision Box with Maker-Checker & Authority Matrix Enforcement */}
+      {/* Credit Decision Box with Maker-Checker, Deviation Lock & Authority Matrix Enforcement */}
       <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -596,13 +750,21 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
               Credit Decision &amp; Authority Enforcement (FR-CRED-007 &amp; FR-WF-004)
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Requires independent Maker-Checker approver within Delegation of Authority (Your limit: ₹{currentUser.approvalLimitLakhs}L).
-              Legal ({application.legalAssessment.status}) &amp; Technical ({application.technicalAssessment.status}) clearances must both be CLEARED for full approval.
+              Requires independent Maker-Checker approver within Delegation of Authority (Your limit: ₹{currentUser.approvalLimitLakhs}L).{' '}
+              {policy.requireLegalTechnical
+                ? `Legal (${application.legalAssessment.status}) & Technical (${application.technicalAssessment.status}) clearances must both be CLEARED for approval.`
+                : 'Legal & Technical clearances are automatically bypassed by active product policy.'}
             </p>
           </div>
           {application.creditAssessment.decision && (
             <div className="text-right text-xs">
-              <div className="font-semibold text-emerald-700">
+              <div
+                className={`font-semibold ${
+                  application.creditAssessment.decision === 'REJECTED'
+                    ? 'text-red-700'
+                    : 'text-emerald-700'
+                }`}
+              >
                 Recorded: {application.creditAssessment.decision}
               </div>
               <div className="text-slate-500">
@@ -616,7 +778,17 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
           <div className="flex items-center gap-2 p-3 bg-slate-50 border border-slate-200 rounded-md text-xs text-slate-700">
             <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
             <span>
-              Segregation of Duties: System Administrator holds zero automatic credit approval authority. Switch to Regional Manager or Credit Manager to record a decision.
+              Segregation of Duties: System Administrator holds zero automatic credit approval authority. Switch to Credit Manager or Regional Manager to record a decision.
+            </span>
+          </div>
+        )}
+
+        {approvalLockedByDeviation && (
+          <div className="flex items-center gap-2 p-3 bg-red-50/70 border border-red-200 rounded-md text-xs text-red-800">
+            <Lock className="w-4 h-4 shrink-0" />
+            <span>
+              Credit Approval is locked by an unapproved Policy Deviation. Log a mitigant above as{' '}
+              <strong>{USER_ROLE_LABELS[policy.deviationApprovalRole]}</strong> first, or choose Refer / Reject.
             </span>
           </div>
         )}
@@ -644,15 +816,15 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
                 required
                 value={decisionReason}
                 onChange={(e) => setDecisionReason(e.target.value)}
-                placeholder="Document credit rationale, deviation justification, or conditions..."
+                placeholder="Document credit rationale, deviation justification, or rejection reason..."
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
               />
             </div>
             <div className="md:col-span-3">
               <button
                 type="submit"
-                disabled={busy === 'DECISION'}
-                className="w-full px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50"
+                disabled={busy === 'DECISION' || approvalLockedByDeviation}
+                className="w-full px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {busy === 'DECISION' ? 'Recording...' : 'Record Credit Decision'}
               </button>

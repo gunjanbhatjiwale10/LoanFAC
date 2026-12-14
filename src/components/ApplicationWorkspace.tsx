@@ -48,7 +48,7 @@ export const ApplicationWorkspace: React.FC<ApplicationWorkspaceProps> = ({
   const [payload, setPayload] = useState<CasePayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('FORM');
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('CREDIT');
 
   // Workflow manual transition form (FR-WF-005)
   const [targetStatus, setTargetStatus] = useState<ApplicationStatus>('REFERRED_REWORK');
@@ -72,6 +72,13 @@ export const ApplicationWorkspace: React.FC<ApplicationWorkspaceProps> = ({
     setLoading(true);
     fetchCase();
   }, [applicationId, currentUser.id]);
+
+  // If the product policy disables Legal & Technical dynamically, leave LEGAL_TECH tab automatically
+  useEffect(() => {
+    if (payload && !payload.policy.requireLegalTechnical && activeTab === 'LEGAL_TECH') {
+      setActiveTab('CREDIT');
+    }
+  }, [payload, activeTab]);
 
   const handleUpdated = async () => {
     await fetchCase();
@@ -122,6 +129,33 @@ export const ApplicationWorkspace: React.FC<ApplicationWorkspaceProps> = ({
     0
   );
 
+  // Dynamically filter Legal & Technical stages when policy.requireLegalTechnical = false
+  const activeStages = WORKFLOW_STAGES.filter(
+    (st) => policy.requireLegalTechnical || !st.isLegalTechnical
+  );
+
+  const tabs: [WorkspaceTab, string][] = [
+    ['FORM', `Application Form (${completeness.scorePct}%)`],
+    ['DOCUMENTS', `Documents & OCR${openOcrCount > 0 ? ` (${openOcrCount} mismatch)` : ''}`],
+    [
+      'CREDIT',
+      `Financials & Credit${eligibility.hasPolicyDeviation ? ` (${eligibility.deviations.length} dev)` : ''}`,
+    ],
+    ...(policy.requireLegalTechnical
+      ? ([
+          [
+            'LEGAL_TECH',
+            `Legal (${application.legalAssessment.status}) & Technical (${application.technicalAssessment.status})`,
+          ],
+        ] as [WorkspaceTab, string][])
+      : []),
+    [
+      'SANCTION',
+      eligibility.sanctionLockedByDeviation ? 'Sanction (Locked)' : 'Sanction & Disbursement',
+    ],
+    ['WORKFLOW', `Workflow History (${application.workflowHistory.length})`],
+  ];
+
   return (
     <div className="space-y-6">
       {/* Top Case Summary Strip */}
@@ -160,16 +194,51 @@ export const ApplicationWorkspace: React.FC<ApplicationWorkspaceProps> = ({
           <div className="flex flex-wrap items-center gap-6 text-xs">
             <div>
               <div className="text-slate-500">Status</div>
-              <div className="font-semibold text-slate-900 mt-0.5">
+              <div
+                className={`font-semibold mt-0.5 ${
+                  application.status === 'REJECTED'
+                    ? 'text-red-700'
+                    : application.status === 'SANCTIONED' || application.status === 'DISBURSED'
+                    ? 'text-emerald-700'
+                    : 'text-slate-900'
+                }`}
+              >
                 {APPLICATION_STATUS_LABELS[application.status]}
               </div>
             </div>
             <div>
               <div className="text-slate-500">FOIR / LTV</div>
               <div className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
-                {eligibility.foirPct.toFixed(1)}% / {eligibility.ltvPct.toFixed(1)}%
+                {eligibility.foirPct.toFixed(1)}% /{' '}
+                {eligibility.ltvPct !== null ? `${eligibility.ltvPct.toFixed(1)}%` : 'N/A'}
               </div>
             </div>
+            <div>
+              <div className="text-slate-500">Collateral Track</div>
+              <div
+                className={`font-semibold mt-0.5 ${
+                  policy.requireLegalTechnical ? 'text-slate-900' : 'text-slate-500'
+                }`}
+              >
+                {policy.requireLegalTechnical
+                  ? `L: ${application.legalAssessment.status} · T: ${application.technicalAssessment.status}`
+                  : 'Legal & Tech Bypassed'}
+              </div>
+            </div>
+            {eligibility.hasPolicyDeviation && (
+              <div>
+                <div className="text-slate-500">Sanction Gate</div>
+                <div
+                  className={`font-semibold mt-0.5 ${
+                    eligibility.sanctionLockedByDeviation ? 'text-red-700' : 'text-emerald-700'
+                  }`}
+                >
+                  {eligibility.sanctionLockedByDeviation
+                    ? `Locked (${USER_ROLE_LABELS[policy.deviationApprovalRole]})`
+                    : 'Deviation Approved'}
+                </div>
+              </div>
+            )}
             <div>
               <div className="text-slate-500">Stage SLA</div>
               <div
@@ -187,10 +256,25 @@ export const ApplicationWorkspace: React.FC<ApplicationWorkspaceProps> = ({
           </div>
         </div>
 
-        {/* 12-Stage End-to-End Origination Progress Bar (Section 9) */}
+        {/* Dynamic Policy-Driven Stage Progress Bar */}
         <div className="pt-4 border-t border-slate-200 overflow-x-auto">
-          <div className="grid grid-cols-6 lg:grid-cols-12 gap-1.5 min-w-[780px]">
-            {WORKFLOW_STAGES.map((st) => {
+          <div className="flex items-center justify-between text-[11px] text-slate-500 mb-2">
+            <span>
+              Active Workflow Route ({activeStages.length} stages · Policy{' '}
+              <span className="font-mono">{policy.version}</span>)
+            </span>
+            {!policy.requireLegalTechnical && (
+              <span className="text-slate-600 font-medium">
+                Stages 7 (Legal) &amp; 8 (Technical) automatically bypassed for {LOAN_PRODUCT_LABELS[application.product]}
+              </span>
+            )}
+          </div>
+          <div
+            className={`grid gap-1.5 min-w-[760px] ${
+              activeStages.length === 12 ? 'grid-cols-6 lg:grid-cols-12' : 'grid-cols-5 lg:grid-cols-10'
+            }`}
+          >
+            {activeStages.map((st, idx) => {
               const done = application.currentStage > st.id;
               const current = application.currentStage === st.id;
               return (
@@ -204,9 +288,9 @@ export const ApplicationWorkspace: React.FC<ApplicationWorkspaceProps> = ({
                     className={`text-[10px] leading-tight truncate ${
                       current ? 'font-semibold text-blue-800' : done ? 'text-slate-700' : 'text-slate-400'
                     }`}
-                    title={`${st.id}. ${st.name} (${st.owner})`}
+                    title={`Step ${idx + 1}: ${st.name} (${st.owner})`}
                   >
-                    {st.id}. {st.name}
+                    {idx + 1}. {st.name}
                   </div>
                 </div>
               );
@@ -217,16 +301,7 @@ export const ApplicationWorkspace: React.FC<ApplicationWorkspaceProps> = ({
 
       {/* Workbench Navigation Tabs */}
       <div className="border-b border-slate-200 flex items-center gap-6 overflow-x-auto">
-        {(
-          [
-            ['FORM', `Application Form (${completeness.scorePct}%)`],
-            ['DOCUMENTS', `Documents & OCR${openOcrCount > 0 ? ` (${openOcrCount} mismatch)` : ''}`],
-            ['CREDIT', 'Financials, KYC & Credit'],
-            ['LEGAL_TECH', `Legal (${application.legalAssessment.status}) & Technical (${application.technicalAssessment.status})`],
-            ['SANCTION', 'Sanction & Disbursement'],
-            ['WORKFLOW', `Workflow History (${application.workflowHistory.length})`],
-          ] as [WorkspaceTab, string][]
-        ).map(([key, label]) => (
+        {tabs.map(([key, label]) => (
           <button
             key={key}
             type="button"
@@ -246,6 +321,7 @@ export const ApplicationWorkspace: React.FC<ApplicationWorkspaceProps> = ({
       {activeTab === 'FORM' && (
         <ApplicationFormTab
           application={application}
+          policy={policy}
           completeness={completeness}
           currentUser={currentUser}
           onUpdated={handleUpdated}
@@ -270,7 +346,7 @@ export const ApplicationWorkspace: React.FC<ApplicationWorkspaceProps> = ({
         />
       )}
 
-      {activeTab === 'LEGAL_TECH' && (
+      {activeTab === 'LEGAL_TECH' && policy.requireLegalTechnical && (
         <LegalTechnicalTab
           application={application}
           currentUser={currentUser}
@@ -281,6 +357,8 @@ export const ApplicationWorkspace: React.FC<ApplicationWorkspaceProps> = ({
       {activeTab === 'SANCTION' && (
         <SanctionDisbursementTab
           application={application}
+          policy={policy}
+          eligibility={eligibility}
           currentUser={currentUser}
           onUpdated={handleUpdated}
         />
@@ -319,9 +397,9 @@ export const ApplicationWorkspace: React.FC<ApplicationWorkspaceProps> = ({
                     onChange={(e) => setTargetStage(Number(e.target.value) as WorkflowStageId)}
                     className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
                   >
-                    {WORKFLOW_STAGES.map((st) => (
+                    {activeStages.map((st) => (
                       <option key={st.id} value={st.id}>
-                        Stage {st.id}
+                        {st.id}. {st.name}
                       </option>
                     ))}
                   </select>

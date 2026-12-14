@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CloudOff, RefreshCw, Save, UploadCloud, Wifi } from 'lucide-react';
 import { ApiError, apiRequest } from '../api/client';
 import {
+  ALL_LOAN_PRODUCTS,
   LOAN_PRODUCT_LABELS,
   type LoanApplication,
   type LoanProduct,
@@ -38,7 +39,7 @@ export const FieldMobileView: React.FC<FieldMobileViewProps> = ({
   });
 
   // Field capture inputs
-  const [product, setProduct] = useState<LoanProduct>('HOME_LOAN');
+  const [product, setProduct] = useState<LoanProduct>('LOAN_AGAINST_PROPERTY');
   const [applicantName, setApplicantName] = useState('');
   const [mobile, setMobile] = useState('');
   const [pan, setPan] = useState('');
@@ -243,9 +244,11 @@ export const FieldMobileView: React.FC<FieldMobileViewProps> = ({
                 onChange={(e) => setProduct(e.target.value as LoanProduct)}
                 className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
               >
-                <option value="HOME_LOAN">Home Loan</option>
-                <option value="COMMERCIAL_PROPERTY">Commercial Property Purchase Loan</option>
-                <option value="LOAN_AGAINST_PROPERTY">Loan Against Property</option>
+                {ALL_LOAN_PRODUCTS.map((p) => (
+                  <option key={p} value={p}>
+                    {LOAN_PRODUCT_LABELS[p]}
+                  </option>
+                ))}
               </select>
             </div>
             <div>

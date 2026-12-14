@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ArrowRight, Plus, RefreshCw, Search, UserCheck } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import {
+  ALL_LOAN_PRODUCTS,
   LOAN_PRODUCT_LABELS,
   type Lead,
   type LoanApplication,
@@ -39,7 +40,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
   const [mobile, setMobile] = useState('');
   const [email, setEmail] = useState('');
   const [pan, setPan] = useState('');
-  const [product, setProduct] = useState<LoanProduct>('HOME_LOAN');
+  const [product, setProduct] = useState<LoanProduct>('LOAN_AGAINST_PROPERTY');
   const [requestedAmount, setRequestedAmount] = useState('7500000');
   const [city, setCity] = useState('Mumbai');
   const [sourcingChannel, setSourcingChannel] = useState<SourcingChannel>('DSA');
@@ -215,9 +216,11 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                 onChange={(e) => setProduct(e.target.value as LoanProduct)}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
-                <option value="HOME_LOAN">Home Loan</option>
-                <option value="COMMERCIAL_PROPERTY">Commercial Property Purchase Loan</option>
-                <option value="LOAN_AGAINST_PROPERTY">Loan Against Property (LAP)</option>
+                {ALL_LOAN_PRODUCTS.map((p) => (
+                  <option key={p} value={p}>
+                    {LOAN_PRODUCT_LABELS[p]}
+                  </option>
+                ))}
               </select>
             </Field>
             <Field label="Requested Loan Amount (INR) *">
