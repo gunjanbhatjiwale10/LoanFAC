@@ -48,7 +48,7 @@ export const ApplicationsListView: React.FC<ApplicationsListViewProps> = ({
           Loan Applications Queue
         </h1>
         <p className="text-sm text-slate-600 mt-1">
-          End-to-end origination pipeline across Loan Against Property (LAP), Business Loan, and Personal Loan.
+          End-to-end origination pipeline across Loan Against Property (LAP), Business Loan, and Personal Loan · Pre-loaded cases are Synthetic Test Data (Local Zero-Cost Baseline — not for live customer records).
         </p>
       </div>
 

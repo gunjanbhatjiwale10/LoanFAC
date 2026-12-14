@@ -1,59 +1,79 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { apiRequest, setAuthToken } from './api/client';
-import type { Lead, LoanApplication, UserAccount } from './shared/types';
-import { Layout, type NavSection } from './components/Layout';
+import type { BootstrapStatus, Lead, LoanApplication, SecuritySettings, UserAccount } from './shared/types';
+import { Layout, type NavSection, type SimulationUserOption } from './components/Layout';
 import { AuthScreen } from './components/AuthScreen';
+import { MySecurityModal } from './components/MySecurityModal';
 import { DashboardView, type DashboardData } from './components/DashboardView';
 import { LeadsView } from './components/LeadsView';
 import { ApplicationsListView } from './components/ApplicationsListView';
 import { ApplicationWorkspace } from './components/ApplicationWorkspace';
 import { FieldMobileView } from './components/FieldMobileView';
 import { GovernanceView } from './components/GovernanceView';
+import { SystemAdminView } from './components/SystemAdminView';
 
-interface AuthConfigResponse {
-  passcodeEnforced: boolean;
-  users: {
-    id: string;
-    name: string;
-    email: string;
-    role: UserAccount['role'];
-    branch: string;
-    region: string;
-    status: string;
-    mfaEnabled: boolean;
-  }[];
+interface SessionMeResponse {
+  user: UserAccount;
+  securitySettings: SecuritySettings;
+  simulatingFromAdmin: boolean;
+  originAdminUserId?: string;
+  simulationUsers: SimulationUserOption[];
 }
 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
-  const [authConfig, setAuthConfig] = useState<AuthConfigResponse | null>(null);
+  const [bootstrapStatus, setBootstrapStatus] = useState<BootstrapStatus | null>(null);
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const [securitySettings, setSecuritySettings] = useState<SecuritySettings | null>(null);
+  const [simulatingFromAdmin, setSimulatingFromAdmin] = useState(false);
+  const [originAdminUserId, setOriginAdminUserId] = useState<string | undefined>(undefined);
+  const [simulationUsers, setSimulationUsers] = useState<SimulationUserOption[]>([]);
+  const [showMySecurity, setShowMySecurity] = useState(false);
+  const [forcedPasswordChange, setForcedPasswordChange] = useState(false);
+
   const [activeNav, setActiveNav] = useState<NavSection>('dashboard');
   const [selectedApplicationId, setSelectedApplicationId] = useState<string | null>(null);
 
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [applications, setApplications] = useState<LoanApplication[]>([]);
+  const [directoryUsers, setDirectoryUsers] = useState<UserAccount[]>([]);
   const [loadingData, setLoadingData] = useState(false);
 
   const refreshConfig = useCallback(async () => {
-    const cfg = await apiRequest<AuthConfigResponse>('/api/auth/config', { skipAuth: true });
-    setAuthConfig(cfg);
+    const cfg = await apiRequest<BootstrapStatus>('/api/auth/config', { skipAuth: true });
+    setBootstrapStatus(cfg);
+    setSecuritySettings(cfg.securitySettings);
     return cfg;
+  }, []);
+
+  const refreshSessionMeta = useCallback(async () => {
+    try {
+      const me = await apiRequest<SessionMeResponse>('/api/auth/me');
+      setCurrentUser(me.user);
+      setSecuritySettings(me.securitySettings);
+      setSimulatingFromAdmin(me.simulatingFromAdmin);
+      setOriginAdminUserId(me.originAdminUserId);
+      setSimulationUsers(me.simulationUsers || []);
+    } catch {
+      // Handled by auth state
+    }
   }, []);
 
   const refreshPortfolio = useCallback(async () => {
     setLoadingData(true);
     try {
-      const [dashRes, leadsRes, appsRes] = await Promise.all([
+      const [dashRes, leadsRes, appsRes, govRes] = await Promise.all([
         apiRequest<DashboardData>('/api/dashboard'),
         apiRequest<{ leads: Lead[] }>('/api/leads'),
         apiRequest<{ applications: LoanApplication[] }>('/api/applications'),
+        apiRequest<{ users: UserAccount[] }>('/api/governance'),
       ]);
       setDashboard(dashRes);
       setLeads(leadsRes.leads);
       setApplications(appsRes.applications);
+      setDirectoryUsers(govRes.users);
     } catch {
       // Session might have expired; handled by user actions
     } finally {
@@ -61,22 +81,12 @@ export default function App() {
     }
   }, []);
 
-  // Bootstrap authentication session
+  // Section 21.6 & 25.1: Never auto-login into a sandbox session. Always check bootstrap/auth config first.
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        const cfg = await refreshConfig();
-        if (!active) return;
-        if (!cfg.passcodeEnforced) {
-          const sess = await apiRequest<{ token: string; user: UserAccount }>(
-            '/api/auth/sandbox-session',
-            { method: 'POST', body: { userId: 'USR-CRED-01' }, skipAuth: true }
-          );
-          if (!active) return;
-          setAuthToken(sess.token);
-          setCurrentUser(sess.user);
-        }
+        await refreshConfig();
       } finally {
         if (active) setAuthReady(true);
       }
@@ -89,27 +99,49 @@ export default function App() {
   useEffect(() => {
     if (currentUser) {
       refreshPortfolio();
+      refreshSessionMeta();
     }
-  }, [currentUser, refreshPortfolio]);
+  }, [currentUser?.id, refreshPortfolio, refreshSessionMeta]);
 
-  const handleAuthenticated = (token: string, user: UserAccount) => {
+  const handleAuthenticated = (
+    token: string,
+    user: UserAccount,
+    nextSettings: SecuritySettings,
+    meta?: { mustChangePassword?: boolean }
+  ) => {
     setAuthToken(token);
     setCurrentUser(user);
+    setSecuritySettings(nextSettings);
+    setSimulatingFromAdmin(false);
+    setOriginAdminUserId(undefined);
     setSelectedApplicationId(null);
-    setActiveNav('dashboard');
+    setActiveNav(user.role === 'SYSTEM_ADMIN' ? 'admin' : 'dashboard');
+    if (meta?.mustChangePassword) {
+      setForcedPasswordChange(true);
+      setShowMySecurity(true);
+    }
   };
 
   const handleSwitchRole = async (userId: string) => {
     try {
-      const res = await apiRequest<{ token: string; user: UserAccount }>('/api/auth/switch-role', {
+      const res = await apiRequest<{
+        token: string;
+        user: UserAccount;
+        simulatingFromAdmin: boolean;
+        originAdminUserId?: string;
+      }>('/api/auth/switch-role', {
         method: 'POST',
         body: { userId },
       });
       setAuthToken(res.token);
       setCurrentUser(res.user);
-      await refreshConfig();
+      setSimulatingFromAdmin(res.simulatingFromAdmin);
+      setOriginAdminUserId(res.originAdminUserId);
+      if (res.user.role !== 'SYSTEM_ADMIN' && res.user.role !== 'AUDITOR' && activeNav === 'admin') {
+        setActiveNav('dashboard');
+      }
     } catch {
-      // Ignore if target account locked/inactive
+      // Blocked unless Local Test Role Simulation is explicitly enabled in non-prod
     }
   };
 
@@ -121,7 +153,12 @@ export default function App() {
     }
     setAuthToken(null);
     setCurrentUser(null);
+    setSimulatingFromAdmin(false);
+    setOriginAdminUserId(undefined);
+    setSimulationUsers([]);
     setSelectedApplicationId(null);
+    setShowMySecurity(false);
+    setForcedPasswordChange(false);
     await refreshConfig();
   };
 
@@ -130,7 +167,7 @@ export default function App() {
     setActiveNav('applications');
   };
 
-  if (!authReady || !authConfig) {
+  if (!authReady || !bootstrapStatus) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-600">
         Loading LoanFAC Loan Origination System...
@@ -138,12 +175,14 @@ export default function App() {
     );
   }
 
-  if (!currentUser) {
+  if (!currentUser || !securitySettings) {
     return (
       <AuthScreen
-        availableUsers={authConfig.users}
-        passcodeEnforced={authConfig.passcodeEnforced}
+        bootstrapStatus={bootstrapStatus}
         onAuthenticated={handleAuthenticated}
+        onBootstrapCompleted={async () => {
+          await refreshConfig();
+        }}
       />
     );
   }
@@ -157,11 +196,12 @@ export default function App() {
         : ['LoanFAC LOS', 'Loan Applications'];
     }
     if (activeNav === 'field_sync') return ['LoanFAC LOS', 'Field Offline Sync'];
-    return ['LoanFAC LOS', 'Governance & Audit'];
+    if (activeNav === 'admin') return ['LoanFAC LOS', 'System Administration'];
+    return ['LoanFAC LOS', 'Policies & Governance'];
   })();
 
   const topActions =
-    currentUser.role !== 'AUDITOR' && activeNav !== 'leads' && !selectedApplicationId ? (
+    currentUser.role !== 'AUDITOR' && activeNav !== 'leads' && activeNav !== 'admin' && !selectedApplicationId ? (
       <button
         type="button"
         onClick={() => {
@@ -176,73 +216,111 @@ export default function App() {
     ) : null;
 
   return (
-    <Layout
-      activeNav={activeNav}
-      onNavigate={(nav) => {
-        setActiveNav(nav);
-        if (nav !== 'applications') setSelectedApplicationId(null);
-      }}
-      breadcrumbs={breadcrumbs}
-      topActions={topActions}
-      currentUser={currentUser}
-      allUsers={authConfig.users}
-      passcodeEnforced={authConfig.passcodeEnforced}
-      onSwitchRole={handleSwitchRole}
-      onLogout={handleLogout}
-    >
-      {activeNav === 'dashboard' && (
-        <DashboardView
-          data={dashboard}
-          loading={loadingData}
-          currentUser={currentUser}
-          onOpenApplication={openApplication}
-          onNavigateGovernance={() => setActiveNav('governance')}
-        />
-      )}
-
-      {activeNav === 'leads' && (
-        <LeadsView
-          leads={leads}
-          users={authConfig.users}
-          currentUser={currentUser}
-          onRefresh={refreshPortfolio}
-          onOpenApplication={openApplication}
-        />
-      )}
-
-      {activeNav === 'applications' &&
-        (selectedApplicationId ? (
-          <ApplicationWorkspace
-            applicationId={selectedApplicationId}
+    <>
+      <Layout
+        activeNav={activeNav}
+        onNavigate={(nav) => {
+          setActiveNav(nav);
+          if (nav !== 'applications') setSelectedApplicationId(null);
+        }}
+        breadcrumbs={breadcrumbs}
+        topActions={topActions}
+        currentUser={currentUser}
+        allowTestRoleSimulation={securitySettings.allowTestRoleSimulation}
+        simulatingFromAdmin={simulatingFromAdmin}
+        originAdminUserId={originAdminUserId}
+        simulationUsers={simulationUsers}
+        onSwitchRole={handleSwitchRole}
+        onOpenMySecurity={() => {
+          setForcedPasswordChange(false);
+          setShowMySecurity(true);
+        }}
+        onLogout={handleLogout}
+      >
+        {activeNav === 'dashboard' && (
+          <DashboardView
+            data={dashboard}
+            loading={loadingData}
             currentUser={currentUser}
-            onBack={() => setSelectedApplicationId(null)}
-            onPortfolioChanged={refreshPortfolio}
+            onOpenApplication={openApplication}
+            onNavigateGovernance={() => setActiveNav('governance')}
           />
-        ) : (
-          <ApplicationsListView
-            applications={applications}
+        )}
+
+        {activeNav === 'leads' && (
+          <LeadsView
+            leads={leads}
+            users={directoryUsers}
+            currentUser={currentUser}
+            onRefresh={refreshPortfolio}
             onOpenApplication={openApplication}
           />
-        ))}
+        )}
 
-      {activeNav === 'field_sync' && (
-        <FieldMobileView
-          applications={applications}
-          currentUser={currentUser}
-          onSynced={refreshPortfolio}
-          onOpenApplication={openApplication}
-        />
-      )}
+        {activeNav === 'applications' &&
+          (selectedApplicationId ? (
+            <ApplicationWorkspace
+              applicationId={selectedApplicationId}
+              currentUser={currentUser}
+              onBack={() => setSelectedApplicationId(null)}
+              onPortfolioChanged={refreshPortfolio}
+            />
+          ) : (
+            <ApplicationsListView
+              applications={applications}
+              onOpenApplication={openApplication}
+            />
+          ))}
 
-      {activeNav === 'governance' && (
-        <GovernanceView
+        {activeNav === 'field_sync' && (
+          <FieldMobileView
+            applications={applications}
+            currentUser={currentUser}
+            onSynced={refreshPortfolio}
+            onOpenApplication={openApplication}
+          />
+        )}
+
+        {activeNav === 'governance' && (
+          <GovernanceView
+            currentUser={currentUser}
+            onNavigateAdmin={() => setActiveNav('admin')}
+            onGovernanceChanged={async () => {
+              await refreshConfig();
+              await refreshPortfolio();
+            }}
+          />
+        )}
+
+        {activeNav === 'admin' && (currentUser.role === 'SYSTEM_ADMIN' || currentUser.role === 'AUDITOR') && (
+          <SystemAdminView
+            currentUser={currentUser}
+            onAdminStateChanged={async () => {
+              await refreshConfig();
+              await refreshSessionMeta();
+              await refreshPortfolio();
+            }}
+          />
+        )}
+      </Layout>
+
+      {showMySecurity && (
+        <MySecurityModal
           currentUser={currentUser}
-          onGovernanceChanged={async () => {
-            await refreshConfig();
-            await refreshPortfolio();
+          securitySettings={securitySettings}
+          forcedPasswordChange={forcedPasswordChange}
+          onUserUpdated={(updatedUser) => {
+            setCurrentUser(updatedUser);
+            if (!updatedUser.mustChangePassword && forcedPasswordChange) {
+              setForcedPasswordChange(false);
+              setShowMySecurity(false);
+            }
+          }}
+          onClose={() => {
+            if (!forcedPasswordChange) setShowMySecurity(false);
           }}
         />
       )}
-    </Layout>
+    </>
   );
 }

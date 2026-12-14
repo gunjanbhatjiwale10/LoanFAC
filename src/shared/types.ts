@@ -140,18 +140,117 @@ export type TransactionType =
   | 'Balance Transfer'
   | 'Unsecured Fresh Facility';
 
+export type UserAccountStatus = 'ACTIVE' | 'INACTIVE' | 'SUSPENDED' | 'LOCKED' | 'ARCHIVED';
+
+export type EmploymentStatus = 'ACTIVE_EMPLOYEE' | 'CONTRACTOR' | 'EXTERNAL_DSA';
+
 export interface UserAccount {
   id: string;
   name: string;
   email: string;
   role: UserRole;
+  employeeId?: string;
+  phone?: string;
+  employmentStatus?: EmploymentStatus;
+  location?: string;
+  businessUnit?: string;
+  reportingManager?: string;
   branch: string;
   region: string;
   products: LoanProduct[];
-  status: 'ACTIVE' | 'INACTIVE' | 'LOCKED';
+  status: UserAccountStatus;
   mfaEnabled: boolean;
+  mfaEnrolled?: boolean;
+  mustChangePassword?: boolean;
+  lastLoginAt?: string;
+  failedLoginCount?: number;
+  lockedUntil?: string;
+  isSynthetic?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
   approvalLimitLakhs: number;
   dsaCode?: string;
+}
+
+export interface SecuritySettings {
+  minPasswordLength: number;
+  requireUppercase: boolean;
+  requireNumber: boolean;
+  requireSpecialChar: boolean;
+  rejectCommonPasswords: boolean;
+  mfaPolicy: 'OPTIONAL' | 'PRIVILEGED_ROLES' | 'ALL_USERS';
+  maxFailedLoginAttempts: number;
+  lockoutDurationMinutes: number;
+  sessionDurationMinutes: number;
+  passwordResetExpiryMinutes: number;
+  allowTestRoleSimulation: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface BootstrapStatus {
+  bootstrapped: boolean;
+  bootstrapSecretRequired: boolean;
+  dbEngine: 'postgres' | 'sqlite';
+  environmentMode: 'LOCAL_ZERO_COST_DEV';
+  securitySettings: SecuritySettings;
+}
+
+export type AuthEventType =
+  | 'BOOTSTRAP_COMPLETED'
+  | 'BOOTSTRAP_REJECTED'
+  | 'LOGIN_SUCCESS'
+  | 'LOGIN_FAILED'
+  | 'LOGIN_BLOCKED'
+  | 'ACCOUNT_LOCKED'
+  | 'ACCOUNT_UNLOCKED'
+  | 'LOGOUT'
+  | 'MFA_ENROLLED'
+  | 'MFA_VERIFIED'
+  | 'MFA_FAILED'
+  | 'MFA_DISABLED'
+  | 'PASSWORD_CHANGED'
+  | 'PASSWORD_RESET_INITIATED'
+  | 'PASSWORD_RESET_COMPLETED'
+  | 'REAUTH_SUCCESS'
+  | 'REAUTH_FAILED'
+  | 'ROLE_SIMULATION_SWITCH'
+  | 'SECURITY_SETTINGS_UPDATED'
+  | 'ADMIN_RECOVERY';
+
+export interface AuthenticationEvent {
+  id: string;
+  timestamp: string;
+  eventType: AuthEventType;
+  outcome: 'SUCCESS' | 'FAILURE' | 'BLOCKED';
+  actorId: string;
+  actorName: string;
+  actorRole: string;
+  targetUserId?: string;
+  targetIdentifier?: string;
+  correlationId: string;
+  sourceIp?: string;
+  summary: string;
+}
+
+export interface ReleaseGateItem {
+  id: string;
+  name: string;
+  scope: 'LOCAL_UAT_BASELINE' | 'PRODUCTION_READINESS';
+  exitCriteria: string;
+  status: 'NOT_STARTED' | 'IN_PROGRESS' | 'PASSED' | 'DEFERRED_PRE_PROD';
+  verifiedBy?: string;
+  verifiedAt?: string;
+  notes?: string;
+}
+
+export interface ZeroCostToolItem {
+  layer: string;
+  toolName: string;
+  licenseType: string;
+  deploymentMode: 'LOCAL_OPEN_SOURCE' | 'FREE_TIER_NO_CARD' | 'APPROVED_EXCEPTION';
+  monthlyCostInr: number;
+  controlRule: string;
 }
 
 export interface Lead {
@@ -372,14 +471,23 @@ export interface DocumentItem {
   ocrExtractions: OcrFieldExtraction[];
 }
 
+export type MockIntegrationTestMode =
+  | 'SUCCESS'
+  | 'TIMEOUT'
+  | 'INVALID_RESPONSE'
+  | 'PROVIDER_UNAVAILABLE';
+
 export interface ExternalCheckRecord {
   id: string;
   providerCategory: 'PAN_VERIFICATION' | 'CKYC' | 'CREDIT_BUREAU' | 'BANK_ANALYSIS' | 'GST_MCA' | 'OCR_ENGINE';
   providerLabel: string;
+  environment?: 'SANDBOX_MOCK';
+  simulated?: boolean;
+  correlationId?: string;
   idempotencyKey: string;
   consentVersion: string;
   requestRef: string;
-  status: 'SUCCESS' | 'FAILED' | 'TIMEOUT' | 'PENDING';
+  status: 'SUCCESS' | 'FAILED' | 'TIMEOUT' | 'INVALID_RESPONSE' | 'PROVIDER_UNAVAILABLE' | 'PENDING';
   summary: string;
   scoreOrOutcome?: string;
   triggeredBy: string;
@@ -605,6 +713,9 @@ export interface AuditEvent {
   action: string;
   entityType:
     | 'AUTH'
+    | 'IAM'
+    | 'SECURITY'
+    | 'BACKUP'
     | 'LEAD'
     | 'APPLICATION'
     | 'DOCUMENT'

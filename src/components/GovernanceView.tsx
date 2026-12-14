@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Lock, Save, Search, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, Save, Search, ShieldCheck } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import {
   DEVIATION_APPROVER_ROLES,
@@ -15,6 +15,7 @@ import {
 interface GovernanceViewProps {
   currentUser: UserAccount;
   onGovernanceChanged: () => Promise<void>;
+  onNavigateAdmin?: () => void;
 }
 
 interface GovernanceData {
@@ -22,20 +23,19 @@ interface GovernanceData {
   openDecisions: OpenDecisionItem[];
   users: UserAccount[];
   auditEvents: AuditEvent[];
-  passcodeEnforced: boolean;
 }
 
-type GovTab = 'POLICIES' | 'OPEN_DECISIONS' | 'USERS_RBAC' | 'AUDIT_TRAIL';
+type GovTab = 'POLICIES' | 'OPEN_DECISIONS' | 'AUDIT_TRAIL';
 
 export const GovernanceView: React.FC<GovernanceViewProps> = ({
   currentUser,
   onGovernanceChanged,
+  onNavigateAdmin,
 }) => {
   const [data, setData] = useState<GovernanceData | null>(null);
   const [tab, setTab] = useState<GovTab>('POLICIES');
   const [policyDrafts, setPolicyDrafts] = useState<Record<string, ProductPolicyRule>>({});
   const [auditSearch, setAuditSearch] = useState('');
-  const [newPasscode, setNewPasscode] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -112,47 +112,6 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
     }
   };
 
-  const updateUser = async (userId: string, patch: Partial<UserAccount>) => {
-    setFeedback(null);
-    setBusy(userId);
-    try {
-      await apiRequest(`/api/governance/users/${userId}`, {
-        method: 'PATCH',
-        body: patch,
-      });
-      await loadGovernance();
-      await onGovernanceChanged();
-      setFeedback({ type: 'ok', text: 'User account permissions updated and audited.' });
-    } catch (err) {
-      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Admin update denied.' });
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const claimAdminPasscode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFeedback(null);
-    setBusy('CLAIM_PASS');
-    try {
-      await apiRequest('/api/auth/claim-admin', {
-        method: 'POST',
-        body: { passcode: newPasscode },
-      });
-      setNewPasscode('');
-      await loadGovernance();
-      await onGovernanceChanged();
-      setFeedback({
-        type: 'ok',
-        text: 'Workspace passcode configured (scrypt hashed). Sign-in enforcement is now active.',
-      });
-    } catch (err) {
-      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Failed to set passcode.' });
-    } finally {
-      setBusy(null);
-    }
-  };
-
   if (!data) {
     return <div className="h-64 bg-white border border-slate-200 rounded-lg animate-pulse" />;
   }
@@ -172,13 +131,24 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-bold text-slate-900">
-          Governance, Policy Rule Engine &amp; Audit Trail
-        </h1>
-        <p className="text-sm text-slate-600 mt-1">
-          Configure live multi-product underwriting thresholds, stage routing gates, RBAC authority limits, and append-only audit history.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl font-bold text-slate-900">
+            Policies, Governance &amp; Audit Trail
+          </h1>
+          <p className="text-sm text-slate-600 mt-1">
+            Configure live multi-product underwriting thresholds, stage routing gates, open business decisions, and append-only origination audit history.
+          </p>
+        </div>
+        {(currentUser.role === 'SYSTEM_ADMIN' || currentUser.role === 'AUDITOR') && onNavigateAdmin && (
+          <button
+            type="button"
+            onClick={onNavigateAdmin}
+            className="text-xs font-medium text-blue-700 hover:underline whitespace-nowrap shrink-0"
+          >
+            Open System Administration &amp; User Management →
+          </button>
+        )}
       </div>
 
       {feedback && (
@@ -199,7 +169,6 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
           [
             ['POLICIES', 'Policy Rules Configuration'],
             ['OPEN_DECISIONS', `Open Decisions (${signedCount}/14 Signed Off)`],
-            ['USERS_RBAC', `Users & RBAC Directory (${data.users.length})`],
             ['AUDIT_TRAIL', `Audit Trail (${data.auditEvents.length})`],
           ] as [GovTab, string][]
         ).map(([key, label]) => (
@@ -579,145 +548,7 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
         </section>
       )}
 
-      {/* TAB 3: USERS, ROLES & RBAC ADMINISTRATION (FR-AUTH-001..005) */}
-      {tab === 'USERS_RBAC' && (
-        <div className="space-y-6">
-          {currentUser.role === 'SYSTEM_ADMIN' && !data.passcodeEnforced && (
-            <form
-              onSubmit={claimAdminPasscode}
-              className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col sm:flex-row sm:items-end justify-between gap-4"
-            >
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                  <Lock className="w-4 h-4 text-blue-700" />
-                  <span>Enable Production Workspace Passcode (Optional)</span>
-                </div>
-                <p className="text-xs text-slate-500">
-                  Currently in sandbox evaluation mode. Setting a passcode hashes it on the server with scrypt and enforces password + MFA sign-in.
-                </p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <input
-                  type="password"
-                  required
-                  minLength={8}
-                  value={newPasscode}
-                  onChange={(e) => setNewPasscode(e.target.value)}
-                  placeholder="Min 8 characters..."
-                  className="px-3 py-2 text-xs border border-slate-300 rounded-md w-48"
-                />
-                <button
-                  type="submit"
-                  disabled={busy === 'CLAIM_PASS'}
-                  className="px-3.5 py-2 text-xs font-medium text-white bg-[#0B1F3A] hover:bg-slate-800 rounded-md whitespace-nowrap"
-                >
-                  Enable Passcode
-                </button>
-              </div>
-            </form>
-          )}
-
-          <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-              <div>
-                <h2 className="font-display text-base font-semibold text-slate-900">
-                  13-Role RBAC User Directory &amp; Authority Limits
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  System Administrator manages activation, lockout, and MFA policies (with zero automatic credit approval authority).
-                </p>
-              </div>
-              {currentUser.role !== 'SYSTEM_ADMIN' && (
-                <span className="text-xs text-slate-500">Switch to System Administrator to modify accounts</span>
-              )}
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50/70 text-slate-500">
-                    <th className="text-left font-medium px-6 py-3">User &amp; Email</th>
-                    <th className="text-left font-medium px-4 py-3">Assigned Role</th>
-                    <th className="text-left font-medium px-4 py-3">Branch / Scope</th>
-                    <th className="text-right font-medium px-4 py-3">Approval Authority</th>
-                    <th className="text-left font-medium px-4 py-3">MFA Policy</th>
-                    <th className="text-left font-medium px-4 py-3">Account Status</th>
-                    <th className="text-right font-medium px-6 py-3">Admin Controls</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {data.users.map((u) => (
-                    <tr key={u.id} className="hover:bg-slate-50/60">
-                      <td className="px-6 py-3">
-                        <div className="font-medium text-slate-900">{u.name}</div>
-                        <div className="text-slate-500 font-mono text-[11px]">{u.email}</div>
-                      </td>
-                      <td className="px-4 py-3 font-medium text-slate-800 whitespace-nowrap">
-                        {USER_ROLE_LABELS[u.role]}
-                      </td>
-                      <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                        {u.branch} · {u.region}
-                        {u.dsaCode ? ` · ${u.dsaCode}` : ''}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
-                        {u.approvalLimitLakhs > 0 ? `Up to ₹${u.approvalLimitLakhs}L` : 'None'}
-                      </td>
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        <span className={u.mfaEnabled ? 'text-emerald-700 font-medium' : 'text-slate-500'}>
-                          {u.mfaEnabled ? 'Enforced' : 'Optional'}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        <span
-                          className={`font-semibold ${
-                            u.status === 'ACTIVE'
-                              ? 'text-emerald-700'
-                              : u.status === 'LOCKED'
-                              ? 'text-red-700'
-                              : 'text-slate-500'
-                          }`}
-                        >
-                          {u.status}
-                        </span>
-                      </td>
-                      <td className="px-6 py-3 text-right whitespace-nowrap">
-                        {currentUser.role === 'SYSTEM_ADMIN' && (
-                          <div className="inline-flex items-center gap-3">
-                            <button
-                              type="button"
-                              disabled={busy === u.id}
-                              onClick={() => updateUser(u.id, { mfaEnabled: !u.mfaEnabled })}
-                              className="text-blue-700 hover:underline font-medium"
-                            >
-                              Toggle MFA
-                            </button>
-                            {u.id !== currentUser.id && (
-                              <button
-                                type="button"
-                                disabled={busy === u.id}
-                                onClick={() =>
-                                  updateUser(u.id, {
-                                    status: u.status === 'ACTIVE' ? 'LOCKED' : 'ACTIVE',
-                                  })
-                                }
-                                className="text-slate-700 hover:text-slate-900 font-medium"
-                              >
-                                {u.status === 'ACTIVE' ? 'Lock' : 'Activate'}
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </div>
-      )}
-
-      {/* TAB 4: TAMPER-RESISTANT AUDIT TRAIL (NFR-005 & Section 14) */}
+      {/* TAB 3: TAMPER-RESISTANT AUDIT TRAIL (NFR-005 & Section 14) */}
       {tab === 'AUDIT_TRAIL' && (
         <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

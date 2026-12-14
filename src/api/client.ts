@@ -76,3 +76,31 @@ export async function downloadCsvReport(): Promise<void> {
   a.remove();
   URL.revokeObjectURL(url);
 }
+
+export async function downloadLogicalBackup(): Promise<{ sha256Checksum: string; exportedAt: string; counts: Record<string, number> }> {
+  const snapshot = await apiRequest<{
+    schemaVersion: string;
+    exportedAt: string;
+    dbEngine: string;
+    secretsExcluded: boolean;
+    counts: Record<string, number>;
+    data: Record<string, unknown>;
+    sha256Checksum: string;
+  }>('/api/admin/backup');
+
+  const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `loanfac_local_backup_${snapshot.exportedAt.slice(0, 10)}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  return {
+    sha256Checksum: snapshot.sha256Checksum,
+    exportedAt: snapshot.exportedAt,
+    counts: snapshot.counts,
+  };
+}
+

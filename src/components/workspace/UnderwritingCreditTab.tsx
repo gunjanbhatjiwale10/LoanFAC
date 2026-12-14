@@ -13,6 +13,7 @@ import {
   USER_ROLE_LABELS,
   type ExternalCheckRecord,
   type LoanApplication,
+  type MockIntegrationTestMode,
   type ProductPolicyRule,
   type UserAccount,
 } from '../../shared/types';
@@ -90,7 +91,7 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
     eligibility.sanctionLockedByDeviation ? 'REJECTED' : 'APPROVED'
   );
   const [decisionReason, setDecisionReason] = useState('');
-  const [simulateTimeout, setSimulateTimeout] = useState(false);
+  const [testMode, setTestMode] = useState<MockIntegrationTestMode>('SUCCESS');
   const [showAmortization, setShowAmortization] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -143,14 +144,14 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
           method: 'POST',
           body: {
             providerCategory,
-            simulateFailure: existingIdemKey ? false : simulateTimeout,
+            testMode: existingIdemKey ? 'SUCCESS' : testMode,
             idempotencyKey: existingIdemKey,
           },
         }
       );
       setFeedback({
         type: res.check.status === 'SUCCESS' ? 'ok' : 'err',
-        text: `${res.check.providerLabel}: ${res.check.summary}`,
+        text: `[SIMULATED / MOCK] ${res.check.providerLabel}: ${res.check.summary}`,
       });
       await onUpdated();
     } catch (err) {
@@ -437,8 +438,8 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
                   <div className="flex items-center gap-2 text-xs text-amber-900">
                     <ShieldAlert className="w-4 h-4 shrink-0" />
                     <span>
-                      Sanction approval is locked until a user with role{' '}
-                      <strong>{USER_ROLE_LABELS[policy.deviationApprovalRole]}</strong> logs a mitigant and approves this deviation. Use the top-right persona switcher to switch roles.
+                      Sanction approval is locked until an authenticated user with role{' '}
+                      <strong>{USER_ROLE_LABELS[policy.deviationApprovalRole]}</strong> logs a mitigant and approves this deviation.
                     </span>
                   </div>
                 )}
@@ -483,28 +484,42 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
         )}
       </section>
 
-      {/* External KYC, Bureau & Bank Analysis Integrations (FR-INT-001..006) */}
+      {/* External KYC, Bureau & Bank Analysis Integrations (FR-INT-001..006 & Section 21.5) */}
       <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <h3 className="font-display text-sm font-semibold text-slate-900">
-              Regulated External Checks &amp; Sandbox Integration Adapters
+              External Checks — Simulated / Sandbox Mock Adapters (Section 21.5)
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Requires recorded customer consent ({application.consent.version}). Supports idempotent retry on provider timeout.
+              Requires recorded customer consent ({application.consent.version}). Production provider endpoints and credentials are disabled in the zero-cost baseline.
             </p>
           </div>
           {!isReadOnly && (
-            <label className="inline-flex items-center gap-2 text-xs text-slate-600">
-              <input
-                type="checkbox"
-                checked={simulateTimeout}
-                onChange={(e) => setSimulateTimeout(e.target.checked)}
-                className="rounded border-slate-300"
-              />
-              <span>Simulate Provider Timeout (FR-INT-004)</span>
-            </label>
+            <div className="flex items-center gap-2 shrink-0">
+              <label
+                htmlFor="mock-adapter-scenario"
+                className="text-xs font-medium text-slate-600 whitespace-nowrap"
+              >
+                Mock Scenario:
+              </label>
+              <select
+                id="mock-adapter-scenario"
+                value={testMode}
+                onChange={(e) => setTestMode(e.target.value as MockIntegrationTestMode)}
+                className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md text-slate-800"
+              >
+                <option value="SUCCESS">Normal Mock Response (SIMULATED)</option>
+                <option value="TIMEOUT">Simulate Timeout (HTTP 504)</option>
+                <option value="INVALID_RESPONSE">Simulate Invalid Payload (HTTP 422)</option>
+                <option value="PROVIDER_UNAVAILABLE">Simulate Provider Unavailable (HTTP 503)</option>
+              </select>
+            </div>
           )}
+        </div>
+
+        <div className="px-3.5 py-2.5 bg-amber-50/70 border border-amber-200 rounded-md text-xs text-amber-950">
+          <strong>SIMULATED / MOCK ADAPTER NOTICE:</strong> All PAN, CKYC, Credit Bureau, Bank Statement, and GST/MCA checks below execute deterministic local mock adapters in <span className="font-mono">SANDBOX_MOCK</span> mode. Outputs are for local testing only and must never be treated as genuine regulatory or bureau verifications.
         </div>
 
         {!isReadOnly && (
@@ -515,10 +530,10 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
                 type="button"
                 disabled={busy === p.key}
                 onClick={() => triggerIntegration(p.key)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap shrink-0"
               >
                 <Play className="w-3 h-3 text-blue-700" />
-                <span>{busy === p.key ? 'Running...' : p.label}</span>
+                <span>{busy === p.key ? 'Running Mock...' : `${p.label} (Mock)`}</span>
               </button>
             ))}
           </div>
@@ -528,8 +543,8 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b border-slate-200 text-slate-500">
-                <th className="text-left pb-2 font-medium">Integration</th>
-                <th className="text-left pb-2 font-medium">Request Ref &amp; Consent</th>
+                <th className="text-left pb-2 font-medium">Integration &amp; Environment</th>
+                <th className="text-left pb-2 font-medium">Request / Correlation ID</th>
                 <th className="text-left pb-2 font-medium">Outcome</th>
                 <th className="text-left pb-2 font-medium">Summary</th>
                 <th className="text-right pb-2 font-medium">Action</th>
@@ -537,12 +552,20 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
             </thead>
             <tbody className="divide-y divide-slate-100">
               {application.externalChecks.map((chk) => (
-                <tr key={chk.id} className="h-10">
-                  <td className="font-medium text-slate-900 pr-3">{chk.providerLabel}</td>
-                  <td className="font-mono text-slate-600 pr-3">
-                    {chk.requestRef} · {chk.consentVersion}
+                <tr key={chk.id} className="align-top">
+                  <td className="py-2.5 pr-3">
+                    <div className="font-medium text-slate-900">{chk.providerLabel}</div>
+                    <div className="font-mono text-[11px] text-amber-800 mt-0.5">
+                      {chk.simulated !== false ? 'SIMULATED / MOCK' : 'LIVE'} · {chk.environment || 'SANDBOX_MOCK'}
+                    </div>
                   </td>
-                  <td className="pr-3">
+                  <td className="py-2.5 font-mono text-slate-600 pr-3 whitespace-nowrap">
+                    <div>{chk.requestRef}</div>
+                    <div className="text-[11px] text-slate-500">
+                      {chk.correlationId || 'CORR-LOCAL'} · {chk.consentVersion}
+                    </div>
+                  </td>
+                  <td className="py-2.5 pr-3 whitespace-nowrap">
                     <span
                       className={`font-semibold ${
                         chk.status === 'SUCCESS' ? 'text-emerald-700' : 'text-red-700'
@@ -551,8 +574,8 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
                       {chk.status} {chk.scoreOrOutcome ? `(${chk.scoreOrOutcome})` : ''}
                     </span>
                   </td>
-                  <td className="text-slate-600 pr-3">{chk.summary}</td>
-                  <td className="text-right whitespace-nowrap">
+                  <td className="py-2.5 text-slate-600 pr-3">{chk.summary}</td>
+                  <td className="py-2.5 text-right whitespace-nowrap">
                     {!isReadOnly && chk.status !== 'SUCCESS' && (
                       <button
                         type="button"
@@ -569,7 +592,7 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
               {application.externalChecks.length === 0 && (
                 <tr>
                   <td colSpan={5} className="py-4 text-center text-slate-500">
-                    No external KYC or bureau checks triggered yet.
+                    No simulated external KYC or bureau checks triggered yet.
                   </td>
                 </tr>
               )}
@@ -778,7 +801,7 @@ export const UnderwritingCreditTab: React.FC<UnderwritingCreditTabProps> = ({
           <div className="flex items-center gap-2 p-3 bg-slate-50 border border-slate-200 rounded-md text-xs text-slate-700">
             <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
             <span>
-              Segregation of Duties: System Administrator holds zero automatic credit approval authority. Switch to Credit Manager or Regional Manager to record a decision.
+              Segregation of Duties: System Administrator holds zero automatic credit approval authority. An authenticated Credit Manager or Regional Manager must record the credit decision.
             </span>
           </div>
         )}

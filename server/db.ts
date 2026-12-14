@@ -5,13 +5,19 @@ import { DatabaseSync } from 'node:sqlite';
 import { Pool } from 'pg';
 import type {
   AuditEvent,
+  AuthenticationEvent,
+  EmploymentStatus,
   Lead,
   LoanApplication,
   LoanProduct,
   OpenDecisionItem,
   ProductPolicyRule,
+  ReleaseGateItem,
+  SecuritySettings,
   UserAccount,
+  UserAccountStatus,
   UserRole,
+  ZeroCostToolItem,
 } from '../src/shared/types.ts';
 
 export interface AdminCredentialRecord {
@@ -19,6 +25,99 @@ export interface AdminCredentialRecord {
   hashHex: string;
   claimedAt: string;
 }
+
+export interface BootstrapMetadata {
+  completed: boolean;
+  completedAt: string;
+  adminUserId: string;
+  bootstrapSecretUsed: boolean;
+}
+
+export interface CredentialRecord {
+  userId: string;
+  passwordHash: string;
+  saltHex: string;
+  hashAlgorithm: string;
+  totpSecret: string | null;
+  totpEnrolled: boolean;
+  changedAt: string;
+}
+
+export interface PasswordResetRecord {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  initiatedById: string;
+  initiatedByName: string;
+  expiresAt: string;
+  usedAt: string | null;
+  createdAt: string;
+}
+
+export const DEFAULT_SECURITY_SETTINGS: SecuritySettings = {
+  minPasswordLength: 10,
+  requireUppercase: true,
+  requireNumber: true,
+  requireSpecialChar: true,
+  rejectCommonPasswords: true,
+  mfaPolicy: 'PRIVILEGED_ROLES',
+  maxFailedLoginAttempts: 5,
+  lockoutDurationMinutes: 15,
+  sessionDurationMinutes: 480,
+  passwordResetExpiryMinutes: 15,
+  allowTestRoleSimulation: false,
+};
+
+export const ZERO_COST_TOOL_REGISTER: ZeroCostToolItem[] = [
+  {
+    layer: 'Web Frontend',
+    toolName: 'React 19, TypeScript, Vite, Tailwind CSS',
+    licenseType: 'MIT Open Source',
+    deploymentMode: 'LOCAL_OPEN_SOURCE',
+    monthlyCostInr: 0,
+    controlRule: 'Open-source; pin dependency versions; no paid UI kits.',
+  },
+  {
+    layer: 'Application Backend & Auth',
+    toolName: 'Node.js, Express, native node:crypto (scrypt + RFC 6238 TOTP)',
+    licenseType: 'MIT Open Source',
+    deploymentMode: 'LOCAL_OPEN_SOURCE',
+    monthlyCostInr: 0,
+    controlRule: 'Zero external paid auth/OTP providers; runs locally.',
+  },
+  {
+    layer: 'Transactional Database',
+    toolName: 'PostgreSQL Community Edition (DATABASE_URL) / Local SQLite fallback',
+    licenseType: 'PostgreSQL License / Public Domain',
+    deploymentMode: 'LOCAL_OPEN_SOURCE',
+    monthlyCostInr: 0,
+    controlRule: 'Local instance only; no managed DB subscription.',
+  },
+  {
+    layer: 'External KYC / Bureau / OCR',
+    toolName: 'Provider-Neutral Deterministic Mock Adapters (SANDBOX_MOCK)',
+    licenseType: 'Internal Open Source',
+    deploymentMode: 'LOCAL_OPEN_SOURCE',
+    monthlyCostInr: 0,
+    controlRule: 'All responses labelled SIMULATED / MOCK; no paid APIs.',
+  },
+  {
+    layer: 'Backup & Restore',
+    toolName: 'Local logical snapshot export + PostgreSQL pg_dump/psql / SQLite CLI',
+    licenseType: 'Open Source / Built-in',
+    deploymentMode: 'LOCAL_OPEN_SOURCE',
+    monthlyCostInr: 0,
+    controlRule: 'Stored on local/removable drive; no paid cloud backup.',
+  },
+  {
+    layer: 'Testing & Developer Tooling',
+    toolName: 'Git, VS Code, Node Test Runner, TypeScript Compiler',
+    licenseType: 'Open Source / Free Edition',
+    deploymentMode: 'LOCAL_OPEN_SOURCE',
+    monthlyCostInr: 0,
+    controlRule: 'No paid CI/CD runners, container registries, or APM suites.',
+  },
+];
 
 type SqlParam = string | number | null;
 
@@ -36,10 +135,19 @@ function toPostgresPlaceholders(sql: string): string {
 }
 
 function resolveSqlitePath(databaseUrl?: string): string {
+  const defaultPath = path.resolve(process.cwd(), 'data', 'loanfac.sqlite');
   if (!databaseUrl || !databaseUrl.trim()) {
-    return path.resolve(process.cwd(), 'data', 'loanfac.sqlite');
+    return defaultPath;
   }
   const trimmed = databaseUrl.trim();
+  const isExplicitSqlite =
+    /^(file:|sqlite:)/i.test(trimmed) ||
+    trimmed === ':memory:' ||
+    /\.(sqlite|sqlite3|db)$/i.test(trimmed) ||
+    /[\\/]/.test(trimmed);
+  if (!isExplicitSqlite) {
+    return defaultPath;
+  }
   const stripped = trimmed.replace(/^(file:|sqlite:)/i, '');
   if (stripped === ':memory:') return ':memory:';
   return path.isAbsolute(stripped) ? stripped : path.resolve(process.cwd(), stripped);
@@ -110,18 +218,34 @@ function daysAgo(days: number): string {
 }
 
 function buildSeedUsers(): UserAccount[] {
+  // Section 25.1: No default/hardcoded System Administrator account or password is shipped.
+  // Operational personas below are explicitly marked as Synthetic Test Data without credentials
+  // until an administrator provisions or resets credentials via System Administration -> User Management.
   const allProducts: LoanProduct[] = ['LOAN_AGAINST_PROPERTY', 'BUSINESS_LOAN', 'PERSONAL_LOAN'];
+  const seededAt = daysAgo(5);
   return [
     {
       id: 'USR-SALES-01',
       name: 'Rohan Kulkarni',
       email: 'rohan.kulkarni@loanfac.in',
       role: 'SALES_EXECUTIVE',
+      employeeId: 'SYN-EMP-101',
+      phone: '+91-98200-00101',
+      employmentStatus: 'ACTIVE_EMPLOYEE',
+      location: 'Mumbai - Andheri West',
+      businessUnit: 'Retail Lending Sales',
+      reportingManager: 'Siddharth Mehta',
       branch: 'Mumbai West',
       region: 'West',
       products: allProducts,
       status: 'ACTIVE',
       mfaEnabled: false,
+      mfaEnrolled: false,
+      mustChangePassword: false,
+      failedLoginCount: 0,
+      isSynthetic: true,
+      createdAt: seededAt,
+      updatedAt: seededAt,
       approvalLimitLakhs: 0,
     },
     {
@@ -129,11 +253,23 @@ function buildSeedUsers(): UserAccount[] {
       name: 'Neha Deshmukh (Apex Finserv)',
       email: 'neha@apexfinserv.in',
       role: 'DSA_CONNECTOR',
+      employeeId: 'SYN-DSA-408',
+      phone: '+91-98200-00408',
+      employmentStatus: 'EXTERNAL_DSA',
+      location: 'Mumbai - Bandra',
+      businessUnit: 'External Channel Partners',
+      reportingManager: 'Siddharth Mehta',
       branch: 'Mumbai West',
       region: 'West',
       products: ['LOAN_AGAINST_PROPERTY', 'BUSINESS_LOAN'],
       status: 'ACTIVE',
-      mfaEnabled: true,
+      mfaEnabled: false,
+      mfaEnrolled: false,
+      mustChangePassword: false,
+      failedLoginCount: 0,
+      isSynthetic: true,
+      createdAt: seededAt,
+      updatedAt: seededAt,
       approvalLimitLakhs: 0,
       dsaCode: 'DSA-MH-408',
     },
@@ -142,11 +278,23 @@ function buildSeedUsers(): UserAccount[] {
       name: 'Siddharth Mehta',
       email: 'siddharth.mehta@loanfac.in',
       role: 'BRANCH_MANAGER',
+      employeeId: 'SYN-EMP-102',
+      phone: '+91-98200-00102',
+      employmentStatus: 'ACTIVE_EMPLOYEE',
+      location: 'Mumbai - Andheri West',
+      businessUnit: 'Branch Banking & Origination',
+      reportingManager: 'Deepak Malhotra',
       branch: 'Mumbai West',
       region: 'West',
       products: allProducts,
       status: 'ACTIVE',
-      mfaEnabled: true,
+      mfaEnabled: false,
+      mfaEnrolled: false,
+      mustChangePassword: false,
+      failedLoginCount: 0,
+      isSynthetic: true,
+      createdAt: seededAt,
+      updatedAt: seededAt,
       approvalLimitLakhs: 35,
     },
     {
@@ -154,11 +302,23 @@ function buildSeedUsers(): UserAccount[] {
       name: 'Priya Nair',
       email: 'priya.nair@loanfac.in',
       role: 'OPERATIONS_EXECUTIVE',
+      employeeId: 'SYN-EMP-103',
+      phone: '+91-98200-00103',
+      employmentStatus: 'ACTIVE_EMPLOYEE',
+      location: 'Mumbai - Lower Parel',
+      businessUnit: 'Central Operations & KYC',
+      reportingManager: 'Anil Gokhale',
       branch: 'Mumbai West',
       region: 'West',
       products: allProducts,
       status: 'ACTIVE',
-      mfaEnabled: true,
+      mfaEnabled: false,
+      mfaEnrolled: false,
+      mustChangePassword: false,
+      failedLoginCount: 0,
+      isSynthetic: true,
+      createdAt: seededAt,
+      updatedAt: seededAt,
       approvalLimitLakhs: 0,
     },
     {
@@ -166,11 +326,23 @@ function buildSeedUsers(): UserAccount[] {
       name: 'Anil Gokhale',
       email: 'anil.gokhale@loanfac.in',
       role: 'OPERATIONS_MANAGER',
+      employeeId: 'SYN-EMP-104',
+      phone: '+91-98200-00104',
+      employmentStatus: 'ACTIVE_EMPLOYEE',
+      location: 'Mumbai - Lower Parel',
+      businessUnit: 'Central Operations & KYC',
+      reportingManager: 'Deepak Malhotra',
       branch: 'Mumbai West',
       region: 'West',
       products: allProducts,
       status: 'ACTIVE',
-      mfaEnabled: true,
+      mfaEnabled: false,
+      mfaEnrolled: false,
+      mustChangePassword: false,
+      failedLoginCount: 0,
+      isSynthetic: true,
+      createdAt: seededAt,
+      updatedAt: seededAt,
       approvalLimitLakhs: 0,
     },
     {
@@ -178,11 +350,23 @@ function buildSeedUsers(): UserAccount[] {
       name: 'Kavita Subramanian',
       email: 'kavita.subramanian@loanfac.in',
       role: 'CREDIT_MANAGER',
+      employeeId: 'SYN-EMP-105',
+      phone: '+91-98200-00105',
+      employmentStatus: 'ACTIVE_EMPLOYEE',
+      location: 'Mumbai - BKC',
+      businessUnit: 'Credit Risk & Underwriting',
+      reportingManager: 'Deepak Malhotra',
       branch: 'Mumbai West',
       region: 'West',
       products: allProducts,
       status: 'ACTIVE',
-      mfaEnabled: true,
+      mfaEnabled: false,
+      mfaEnrolled: false,
+      mustChangePassword: false,
+      failedLoginCount: 0,
+      isSynthetic: true,
+      createdAt: seededAt,
+      updatedAt: seededAt,
       approvalLimitLakhs: 100,
     },
     {
@@ -190,11 +374,23 @@ function buildSeedUsers(): UserAccount[] {
       name: 'Adv. Rajeshwari Iyer',
       email: 'rajeshwari.iyer@loanfac.in',
       role: 'LEGAL_EXECUTIVE',
+      employeeId: 'SYN-CON-201',
+      phone: '+91-98200-00201',
+      employmentStatus: 'CONTRACTOR',
+      location: 'Mumbai - Fort',
+      businessUnit: 'Legal & Title Verification',
+      reportingManager: 'Anil Gokhale',
       branch: 'Mumbai West',
       region: 'West',
       products: allProducts,
       status: 'ACTIVE',
-      mfaEnabled: true,
+      mfaEnabled: false,
+      mfaEnrolled: false,
+      mustChangePassword: false,
+      failedLoginCount: 0,
+      isSynthetic: true,
+      createdAt: seededAt,
+      updatedAt: seededAt,
       approvalLimitLakhs: 0,
     },
     {
@@ -202,11 +398,23 @@ function buildSeedUsers(): UserAccount[] {
       name: 'Vikramaditya Joshi',
       email: 'vikram.joshi@loanfac.in',
       role: 'TECHNICAL_EXECUTIVE',
+      employeeId: 'SYN-CON-202',
+      phone: '+91-98200-00202',
+      employmentStatus: 'CONTRACTOR',
+      location: 'Mumbai - Dadar',
+      businessUnit: 'Technical Valuation',
+      reportingManager: 'Anil Gokhale',
       branch: 'Mumbai West',
       region: 'West',
       products: allProducts,
       status: 'ACTIVE',
-      mfaEnabled: true,
+      mfaEnabled: false,
+      mfaEnrolled: false,
+      mustChangePassword: false,
+      failedLoginCount: 0,
+      isSynthetic: true,
+      createdAt: seededAt,
+      updatedAt: seededAt,
       approvalLimitLakhs: 0,
     },
     {
@@ -214,11 +422,23 @@ function buildSeedUsers(): UserAccount[] {
       name: 'Deepak Malhotra',
       email: 'deepak.malhotra@loanfac.in',
       role: 'REGIONAL_MANAGER',
+      employeeId: 'SYN-EMP-106',
+      phone: '+91-98200-00106',
+      employmentStatus: 'ACTIVE_EMPLOYEE',
+      location: 'Mumbai - BKC Regional HQ',
+      businessUnit: 'West Regional Credit & Business',
+      reportingManager: 'Head of Lending',
       branch: 'Mumbai Regional Office',
       region: 'West',
       products: allProducts,
       status: 'ACTIVE',
-      mfaEnabled: true,
+      mfaEnabled: false,
+      mfaEnrolled: false,
+      mustChangePassword: false,
+      failedLoginCount: 0,
+      isSynthetic: true,
+      createdAt: seededAt,
+      updatedAt: seededAt,
       approvalLimitLakhs: 500,
     },
     {
@@ -226,11 +446,23 @@ function buildSeedUsers(): UserAccount[] {
       name: 'Meera Chatterjee',
       email: 'meera.chatterjee@loanfac.in',
       role: 'DISBURSEMENT_EXECUTIVE',
+      employeeId: 'SYN-EMP-107',
+      phone: '+91-98200-00107',
+      employmentStatus: 'ACTIVE_EMPLOYEE',
+      location: 'Mumbai - Lower Parel',
+      businessUnit: 'Disbursement Operations',
+      reportingManager: 'Suresh Raghavan',
       branch: 'Mumbai West',
       region: 'West',
       products: allProducts,
       status: 'ACTIVE',
-      mfaEnabled: true,
+      mfaEnabled: false,
+      mfaEnrolled: false,
+      mustChangePassword: false,
+      failedLoginCount: 0,
+      isSynthetic: true,
+      createdAt: seededAt,
+      updatedAt: seededAt,
       approvalLimitLakhs: 0,
     },
     {
@@ -238,36 +470,124 @@ function buildSeedUsers(): UserAccount[] {
       name: 'Suresh Raghavan',
       email: 'suresh.raghavan@loanfac.in',
       role: 'FINANCE_MANAGER',
+      employeeId: 'SYN-EMP-108',
+      phone: '+91-98200-00108',
+      employmentStatus: 'ACTIVE_EMPLOYEE',
+      location: 'Mumbai - BKC Regional HQ',
+      businessUnit: 'Treasury & Disbursement Control',
+      reportingManager: 'CFO Office',
       branch: 'Mumbai Regional Office',
       region: 'West',
       products: allProducts,
       status: 'ACTIVE',
-      mfaEnabled: true,
+      mfaEnabled: false,
+      mfaEnrolled: false,
+      mustChangePassword: false,
+      failedLoginCount: 0,
+      isSynthetic: true,
+      createdAt: seededAt,
+      updatedAt: seededAt,
       approvalLimitLakhs: 500,
-    },
-    {
-      id: 'USR-ADMIN-01',
-      name: 'Arjun Sengupta',
-      email: 'arjun.sengupta@loanfac.in',
-      role: 'SYSTEM_ADMIN',
-      branch: 'Head Office',
-      region: 'All',
-      products: allProducts,
-      status: 'ACTIVE',
-      mfaEnabled: true,
-      approvalLimitLakhs: 0,
     },
     {
       id: 'USR-AUD-01',
       name: 'Sunita Bansal',
       email: 'sunita.bansal@loanfac.in',
       role: 'AUDITOR',
+      employeeId: 'SYN-AUD-301',
+      phone: '+91-98200-00301',
+      employmentStatus: 'ACTIVE_EMPLOYEE',
+      location: 'Mumbai - Head Office',
+      businessUnit: 'Internal Audit & Compliance',
+      reportingManager: 'Audit Committee',
       branch: 'Head Office',
       region: 'All',
       products: allProducts,
       status: 'ACTIVE',
-      mfaEnabled: true,
+      mfaEnabled: false,
+      mfaEnrolled: false,
+      mustChangePassword: false,
+      failedLoginCount: 0,
+      isSynthetic: true,
+      createdAt: seededAt,
+      updatedAt: seededAt,
       approvalLimitLakhs: 0,
+    },
+  ];
+}
+
+function buildSeedReleaseGates(): ReleaseGateItem[] {
+  return [
+    {
+      id: 'G0',
+      name: 'G0 — Environment',
+      scope: 'LOCAL_UAT_BASELINE',
+      exitCriteria:
+        'Local toolchain installed; application starts locally; SQL database persists data; no paid service dependency.',
+      status: 'PASSED',
+      verifiedBy: 'Zero-Cost Baseline Verification',
+      verifiedAt: daysAgo(1),
+      notes: 'Runs locally on zero-cost SQLite/PostgreSQL driver with zero paid cloud dependencies.',
+    },
+    {
+      id: 'G1',
+      name: 'G1 — Core LOS',
+      scope: 'LOCAL_UAT_BASELINE',
+      exitCriteria:
+        'Lead, application, applicants, products, documents, liabilities, banking and property workflows operate against local database.',
+      status: 'PASSED',
+      verifiedBy: 'Zero-Cost Baseline Verification',
+      verifiedAt: daysAgo(1),
+      notes: 'Multi-product LAP, Business Loan, and Personal Loan workflows persisted to SQL.',
+    },
+    {
+      id: 'G2',
+      name: 'G2 — Workflow & IAM Controls',
+      scope: 'LOCAL_UAT_BASELINE',
+      exitCriteria:
+        'Configurable workflow, first-admin bootstrap, RBAC, maker-checker, TOTP MFA, audit history and exception handling pass tests.',
+      status: 'IN_PROGRESS',
+      notes: 'Verify first-admin bootstrap, User Management, TOTP MFA, lockout, and audit logs.',
+    },
+    {
+      id: 'G3',
+      name: 'G3 — Assessment',
+      scope: 'LOCAL_UAT_BASELINE',
+      exitCriteria:
+        'Calculations use approved, versioned test parameters; unapproved policy values remain disabled or explicitly marked placeholders.',
+      status: 'PASSED',
+      verifiedBy: 'Zero-Cost Baseline Verification',
+      verifiedAt: daysAgo(1),
+      notes: 'Dynamic policy_rules table controls FOIR, LTV, CIBIL, vintage, and deviation approval locks.',
+    },
+    {
+      id: 'G4',
+      name: 'G4 — Android / Field Sync',
+      scope: 'LOCAL_UAT_BASELINE',
+      exitCriteria:
+        'Internal sales app captures drafts, handles offline state and synchronises without silent loss or duplicate creation.',
+      status: 'PASSED',
+      verifiedBy: 'Zero-Cost Baseline Verification',
+      verifiedAt: daysAgo(1),
+      notes: 'Idempotent sync queue and version conflict detection active.',
+    },
+    {
+      id: 'G5',
+      name: 'G5 — Test & Local UAT',
+      scope: 'LOCAL_UAT_BASELINE',
+      exitCriteria:
+        'Automated tests, security checks, backup/restore test and synthetic-data UAT completed and recorded.',
+      status: 'IN_PROGRESS',
+      notes: 'Complete local backup/restore verification in System Administration -> Zero-Cost Baseline.',
+    },
+    {
+      id: 'G6',
+      name: 'G6 — Production Readiness Review',
+      scope: 'PRODUCTION_READINESS',
+      exitCriteria:
+        'Separate governance decision on managed hosting, TLS/domain, off-device backup/DR, monitoring, live provider contracts, compliance, support, operating cost and formal sign-offs.',
+      status: 'DEFERRED_PRE_PROD',
+      notes: 'Explicitly separated from local zero-cost baseline per Section 21.9. Do not process real customer data until signed off.',
     },
   ];
 }
@@ -1670,13 +1990,74 @@ interface UserRow {
   name: string;
   email: string;
   role: string;
+  employee_id: string | null;
+  phone: string | null;
+  employment_status: string | null;
+  location: string | null;
+  business_unit: string | null;
+  reporting_manager: string | null;
   branch: string;
   region: string;
   products_json: string;
   status: string;
   mfa_enabled: number;
+  mfa_enrolled: number | null;
+  must_change_password: number | null;
+  last_login_at: string | null;
+  failed_login_count: number | null;
+  locked_until: string | null;
+  is_synthetic: number | null;
+  created_at: string | null;
+  updated_at: string | null;
   approval_limit_lakhs: number;
   dsa_code: string | null;
+}
+
+interface CredentialRow {
+  user_id: string;
+  password_hash: string;
+  salt_hex: string;
+  hash_algorithm: string;
+  totp_secret: string | null;
+  totp_enrolled: number;
+  changed_at: string;
+}
+
+interface PasswordResetRow {
+  id: string;
+  user_id: string;
+  token_hash: string;
+  initiated_by_id: string;
+  initiated_by_name: string;
+  expires_at: string;
+  used_at: string | null;
+  created_at: string;
+}
+
+interface AuthEventRow {
+  id: string;
+  timestamp: string;
+  event_type: string;
+  outcome: string;
+  actor_id: string;
+  actor_name: string;
+  actor_role: string;
+  target_user_id: string | null;
+  target_identifier: string | null;
+  correlation_id: string;
+  source_ip: string | null;
+  summary: string;
+}
+
+interface ReleaseGateRow {
+  id: string;
+  name: string;
+  scope: string;
+  exit_criteria: string;
+  status: string;
+  verified_by: string | null;
+  verified_at: string | null;
+  notes: string | null;
 }
 
 interface AuditRow {
@@ -1723,13 +2104,82 @@ function mapUserRow(row: UserRow): UserAccount {
     name: row.name,
     email: row.email,
     role: row.role as UserRole,
+    employeeId: row.employee_id || undefined,
+    phone: row.phone || undefined,
+    employmentStatus: (row.employment_status as EmploymentStatus) || 'ACTIVE_EMPLOYEE',
+    location: row.location || undefined,
+    businessUnit: row.business_unit || undefined,
+    reportingManager: row.reporting_manager || undefined,
     branch: row.branch,
     region: row.region,
     products: JSON.parse(row.products_json) as LoanProduct[],
-    status: row.status as UserAccount['status'],
+    status: row.status as UserAccountStatus,
     mfaEnabled: Boolean(Number(row.mfa_enabled)),
+    mfaEnrolled: Boolean(Number(row.mfa_enrolled ?? 0)),
+    mustChangePassword: Boolean(Number(row.must_change_password ?? 0)),
+    lastLoginAt: row.last_login_at || undefined,
+    failedLoginCount: Number(row.failed_login_count ?? 0),
+    lockedUntil: row.locked_until || undefined,
+    isSynthetic: Boolean(Number(row.is_synthetic ?? 0)),
+    createdAt: row.created_at || undefined,
+    updatedAt: row.updated_at || undefined,
     approvalLimitLakhs: Number(row.approval_limit_lakhs),
     dsaCode: row.dsa_code || undefined,
+  };
+}
+
+function mapCredentialRow(row: CredentialRow): CredentialRecord {
+  return {
+    userId: row.user_id,
+    passwordHash: row.password_hash,
+    saltHex: row.salt_hex,
+    hashAlgorithm: row.hash_algorithm,
+    totpSecret: row.totp_secret,
+    totpEnrolled: Boolean(Number(row.totp_enrolled)),
+    changedAt: row.changed_at,
+  };
+}
+
+function mapPasswordResetRow(row: PasswordResetRow): PasswordResetRecord {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    tokenHash: row.token_hash,
+    initiatedById: row.initiated_by_id,
+    initiatedByName: row.initiated_by_name,
+    expiresAt: row.expires_at,
+    usedAt: row.used_at,
+    createdAt: row.created_at,
+  };
+}
+
+function mapAuthEventRow(row: AuthEventRow): AuthenticationEvent {
+  return {
+    id: row.id,
+    timestamp: row.timestamp,
+    eventType: row.event_type as AuthenticationEvent['eventType'],
+    outcome: row.outcome as AuthenticationEvent['outcome'],
+    actorId: row.actor_id,
+    actorName: row.actor_name,
+    actorRole: row.actor_role,
+    targetUserId: row.target_user_id || undefined,
+    targetIdentifier: row.target_identifier || undefined,
+    correlationId: row.correlation_id,
+    sourceIp: row.source_ip || undefined,
+    summary: row.summary,
+  };
+}
+
+function mapReleaseGateRow(row: ReleaseGateRow): ReleaseGateItem {
+  return {
+    id: row.id,
+    name: row.name,
+    scope: row.scope as ReleaseGateItem['scope'],
+    exitCriteria: row.exit_criteria,
+    status: row.status as ReleaseGateItem['status'],
+    verifiedBy: row.verified_by || undefined,
+    verifiedAt: row.verified_at || undefined,
+    notes: row.notes || undefined,
   };
 }
 
@@ -1800,13 +2250,70 @@ class LoanFacDatabase {
         name TEXT NOT NULL,
         email TEXT NOT NULL UNIQUE,
         role TEXT NOT NULL,
+        employee_id TEXT,
+        phone TEXT,
+        employment_status TEXT,
+        location TEXT,
+        business_unit TEXT,
+        reporting_manager TEXT,
         branch TEXT NOT NULL,
         region TEXT NOT NULL,
         products_json TEXT NOT NULL,
         status TEXT NOT NULL,
         mfa_enabled INTEGER NOT NULL,
+        mfa_enrolled INTEGER NOT NULL DEFAULT 0,
+        must_change_password INTEGER NOT NULL DEFAULT 0,
+        last_login_at TEXT,
+        failed_login_count INTEGER NOT NULL DEFAULT 0,
+        locked_until TEXT,
+        is_synthetic INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT,
+        updated_at TEXT,
         approval_limit_lakhs REAL NOT NULL,
         dsa_code TEXT
+      )`,
+      `CREATE TABLE IF NOT EXISTS credentials (
+        user_id TEXT PRIMARY KEY,
+        password_hash TEXT NOT NULL,
+        salt_hex TEXT NOT NULL,
+        hash_algorithm TEXT NOT NULL,
+        totp_secret TEXT,
+        totp_enrolled INTEGER NOT NULL DEFAULT 0,
+        changed_at TEXT NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS password_resets (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        initiated_by_id TEXT NOT NULL,
+        initiated_by_name TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        used_at TEXT,
+        created_at TEXT NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS authentication_events (
+        id TEXT PRIMARY KEY,
+        timestamp TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        actor_id TEXT NOT NULL,
+        actor_name TEXT NOT NULL,
+        actor_role TEXT NOT NULL,
+        target_user_id TEXT,
+        target_identifier TEXT,
+        correlation_id TEXT NOT NULL,
+        source_ip TEXT,
+        summary TEXT NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS release_gates (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        exit_criteria TEXT NOT NULL,
+        status TEXT NOT NULL,
+        verified_by TEXT,
+        verified_at TEXT,
+        notes TEXT
       )`,
       `CREATE TABLE IF NOT EXISTS leads (
         id TEXT PRIMARY KEY,
@@ -1862,6 +2369,31 @@ class LoanFacDatabase {
       await this.driver.exec(stmt);
     }
 
+    // Safe additive migrations for pre-existing databases upgrading from v1.0 to v1.1
+    const userMigrations = [
+      'ALTER TABLE users ADD COLUMN employee_id TEXT',
+      'ALTER TABLE users ADD COLUMN phone TEXT',
+      'ALTER TABLE users ADD COLUMN employment_status TEXT',
+      'ALTER TABLE users ADD COLUMN location TEXT',
+      'ALTER TABLE users ADD COLUMN business_unit TEXT',
+      'ALTER TABLE users ADD COLUMN reporting_manager TEXT',
+      'ALTER TABLE users ADD COLUMN mfa_enrolled INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE users ADD COLUMN last_login_at TEXT',
+      'ALTER TABLE users ADD COLUMN failed_login_count INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE users ADD COLUMN locked_until TEXT',
+      'ALTER TABLE users ADD COLUMN is_synthetic INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE users ADD COLUMN created_at TEXT',
+      'ALTER TABLE users ADD COLUMN updated_at TEXT',
+    ];
+    for (const alterSql of userMigrations) {
+      try {
+        await this.driver.exec(alterSql);
+      } catch {
+        // Column already exists
+      }
+    }
+
     const existingPolicies = await this.driver.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM policy_rules');
     if (!existingPolicies || Number(existingPolicies.cnt) === 0) {
       for (const policy of buildSeedPolicies()) {
@@ -1874,6 +2406,24 @@ class LoanFacDatabase {
       for (const user of buildSeedUsers()) {
         await this.upsertUser(user);
       }
+    }
+
+    const existingGates = await this.driver.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM release_gates');
+    if (!existingGates || Number(existingGates.cnt) === 0) {
+      for (const gate of buildSeedReleaseGates()) {
+        await this.upsertReleaseGate(gate);
+      }
+    }
+
+    const existingSecSettings = await this.driver.get<{ value_json: string }>(
+      'SELECT value_json FROM app_config WHERE key = ?',
+      ['security_settings']
+    );
+    if (!existingSecSettings) {
+      await this.driver.run(
+        `INSERT INTO app_config (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO NOTHING`,
+        ['security_settings', JSON.stringify(DEFAULT_SECURITY_SETTINGS), new Date().toISOString()]
+      );
     }
 
     const existingDecisions = await this.driver.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM open_decisions');
@@ -2014,19 +2564,59 @@ class LoanFacDatabase {
     return row ? mapUserRow(row) : undefined;
   }
 
+  public async getUserByIdentifier(identifier: string): Promise<UserAccount | undefined> {
+    await this.ensureReady();
+    const trimmed = identifier.trim();
+    const row = await this.driver.get<UserRow>(
+      'SELECT * FROM users WHERE LOWER(id) = LOWER(?) OR LOWER(email) = LOWER(?)',
+      [trimmed, trimmed]
+    );
+    return row ? mapUserRow(row) : undefined;
+  }
+
+  public async countActiveSystemAdmins(): Promise<number> {
+    await this.ensureReady();
+    const row = await this.driver.get<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt FROM users WHERE role = 'SYSTEM_ADMIN' AND status = 'ACTIVE'`
+    );
+    return Number(row?.cnt || 0);
+  }
+
   public async upsertUser(user: UserAccount): Promise<void> {
+    const now = new Date().toISOString();
+    const createdAt = user.createdAt || now;
+    const updatedAt = now;
     await this.driver.run(
-      `INSERT INTO users (id, name, email, role, branch, region, products_json, status, mfa_enabled, approval_limit_lakhs, dsa_code)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO users (
+         id, name, email, role, employee_id, phone, employment_status,
+         location, business_unit, reporting_manager, branch, region,
+         products_json, status, mfa_enabled, mfa_enrolled, must_change_password,
+         last_login_at, failed_login_count, locked_until, is_synthetic,
+         created_at, updated_at, approval_limit_lakhs, dsa_code
+       )
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          name = excluded.name,
          email = excluded.email,
          role = excluded.role,
+         employee_id = excluded.employee_id,
+         phone = excluded.phone,
+         employment_status = excluded.employment_status,
+         location = excluded.location,
+         business_unit = excluded.business_unit,
+         reporting_manager = excluded.reporting_manager,
          branch = excluded.branch,
          region = excluded.region,
          products_json = excluded.products_json,
          status = excluded.status,
          mfa_enabled = excluded.mfa_enabled,
+         mfa_enrolled = excluded.mfa_enrolled,
+         must_change_password = excluded.must_change_password,
+         last_login_at = excluded.last_login_at,
+         failed_login_count = excluded.failed_login_count,
+         locked_until = excluded.locked_until,
+         is_synthetic = excluded.is_synthetic,
+         updated_at = excluded.updated_at,
          approval_limit_lakhs = excluded.approval_limit_lakhs,
          dsa_code = excluded.dsa_code`,
       [
@@ -2034,13 +2624,195 @@ class LoanFacDatabase {
         user.name,
         user.email,
         user.role,
+        user.employeeId ?? null,
+        user.phone ?? null,
+        user.employmentStatus ?? 'ACTIVE_EMPLOYEE',
+        user.location ?? null,
+        user.businessUnit ?? null,
+        user.reportingManager ?? null,
         user.branch,
         user.region,
         JSON.stringify(user.products),
         user.status,
         user.mfaEnabled ? 1 : 0,
+        user.mfaEnrolled ? 1 : 0,
+        user.mustChangePassword ? 1 : 0,
+        user.lastLoginAt ?? null,
+        user.failedLoginCount ?? 0,
+        user.lockedUntil ?? null,
+        user.isSynthetic ? 1 : 0,
+        createdAt,
+        updatedAt,
         user.approvalLimitLakhs,
         user.dsaCode ?? null,
+      ]
+    );
+  }
+
+  // ---------------- CREDENTIALS (HASH ONLY — NEVER PLAINTEXT) ----------------
+  public async getCredential(userId: string): Promise<CredentialRecord | undefined> {
+    await this.ensureReady();
+    const row = await this.driver.get<CredentialRow>('SELECT * FROM credentials WHERE user_id = ?', [userId]);
+    return row ? mapCredentialRow(row) : undefined;
+  }
+
+  public async upsertCredential(cred: CredentialRecord): Promise<void> {
+    await this.ensureReady();
+    await this.driver.run(
+      `INSERT INTO credentials (user_id, password_hash, salt_hex, hash_algorithm, totp_secret, totp_enrolled, changed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         password_hash = excluded.password_hash,
+         salt_hex = excluded.salt_hex,
+         hash_algorithm = excluded.hash_algorithm,
+         totp_secret = excluded.totp_secret,
+         totp_enrolled = excluded.totp_enrolled,
+         changed_at = excluded.changed_at`,
+      [
+        cred.userId,
+        cred.passwordHash,
+        cred.saltHex,
+        cred.hashAlgorithm,
+        cred.totpSecret ?? null,
+        cred.totpEnrolled ? 1 : 0,
+        cred.changedAt,
+      ]
+    );
+  }
+
+  public async updateTotp(userId: string, totpSecret: string | null, totpEnrolled: boolean): Promise<void> {
+    await this.ensureReady();
+    await this.driver.run(
+      `UPDATE credentials SET totp_secret = ?, totp_enrolled = ?, changed_at = ? WHERE user_id = ?`,
+      [totpSecret, totpEnrolled ? 1 : 0, new Date().toISOString(), userId]
+    );
+    await this.driver.run(
+      `UPDATE users SET mfa_enrolled = ?, mfa_enabled = ?, updated_at = ? WHERE id = ?`,
+      [totpEnrolled ? 1 : 0, totpEnrolled ? 1 : 0, new Date().toISOString(), userId]
+    );
+  }
+
+  // ---------------- PASSWORD RESETS (SINGLE-USE, EXPIRING) ----------------
+  public async createPasswordReset(rec: PasswordResetRecord): Promise<void> {
+    await this.ensureReady();
+    await this.driver.run(
+      `INSERT INTO password_resets (id, user_id, token_hash, initiated_by_id, initiated_by_name, expires_at, used_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        rec.id,
+        rec.userId,
+        rec.tokenHash,
+        rec.initiatedById,
+        rec.initiatedByName,
+        rec.expiresAt,
+        rec.usedAt ?? null,
+        rec.createdAt,
+      ]
+    );
+  }
+
+  public async invalidateActiveResetsForUser(userId: string): Promise<void> {
+    await this.ensureReady();
+    await this.driver.run(
+      `UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL`,
+      [new Date().toISOString(), userId]
+    );
+  }
+
+  public async getPasswordResetByTokenHash(tokenHash: string): Promise<PasswordResetRecord | undefined> {
+    await this.ensureReady();
+    const row = await this.driver.get<PasswordResetRow>(
+      'SELECT * FROM password_resets WHERE token_hash = ?',
+      [tokenHash]
+    );
+    return row ? mapPasswordResetRow(row) : undefined;
+  }
+
+  public async markPasswordResetUsed(id: string): Promise<void> {
+    await this.ensureReady();
+    await this.driver.run('UPDATE password_resets SET used_at = ? WHERE id = ?', [
+      new Date().toISOString(),
+      id,
+    ]);
+  }
+
+  // ---------------- AUTHENTICATION EVENTS (SECURITY AUDIT) ----------------
+  public async addAuthEvent(
+    ev: Omit<AuthenticationEvent, 'id' | 'timestamp' | 'correlationId'> & { correlationId?: string }
+  ): Promise<AuthenticationEvent> {
+    await this.ensureReady();
+    const full: AuthenticationEvent = {
+      ...ev,
+      id: `AUTHEV-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      timestamp: new Date().toISOString(),
+      correlationId: ev.correlationId || `COR-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+    };
+    await this.driver.run(
+      `INSERT INTO authentication_events (
+        id, timestamp, event_type, outcome, actor_id, actor_name, actor_role,
+        target_user_id, target_identifier, correlation_id, source_ip, summary
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        full.id,
+        full.timestamp,
+        full.eventType,
+        full.outcome,
+        full.actorId,
+        full.actorName,
+        full.actorRole,
+        full.targetUserId ?? null,
+        full.targetIdentifier ?? null,
+        full.correlationId,
+        full.sourceIp ?? null,
+        full.summary,
+      ]
+    );
+    return full;
+  }
+
+  public async getAuthEvents(limit = 200): Promise<AuthenticationEvent[]> {
+    await this.ensureReady();
+    const rows = await this.driver.all<AuthEventRow>(
+      'SELECT * FROM authentication_events ORDER BY timestamp DESC LIMIT ?',
+      [limit]
+    );
+    return rows.map(mapAuthEventRow);
+  }
+
+  // ---------------- RELEASE GATES (G0-G6) ----------------
+  public async getReleaseGates(): Promise<ReleaseGateItem[]> {
+    await this.ensureReady();
+    const rows = await this.driver.all<ReleaseGateRow>('SELECT * FROM release_gates ORDER BY id ASC');
+    return rows.map(mapReleaseGateRow);
+  }
+
+  public async getReleaseGateById(id: string): Promise<ReleaseGateItem | undefined> {
+    await this.ensureReady();
+    const row = await this.driver.get<ReleaseGateRow>('SELECT * FROM release_gates WHERE id = ?', [id]);
+    return row ? mapReleaseGateRow(row) : undefined;
+  }
+
+  public async upsertReleaseGate(gate: ReleaseGateItem): Promise<void> {
+    await this.driver.run(
+      `INSERT INTO release_gates (id, name, scope, exit_criteria, status, verified_by, verified_at, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         name = excluded.name,
+         scope = excluded.scope,
+         exit_criteria = excluded.exit_criteria,
+         status = excluded.status,
+         verified_by = excluded.verified_by,
+         verified_at = excluded.verified_at,
+         notes = excluded.notes`,
+      [
+        gate.id,
+        gate.name,
+        gate.scope,
+        gate.exitCriteria,
+        gate.status,
+        gate.verifiedBy ?? null,
+        gate.verifiedAt ?? null,
+        gate.notes ?? null,
       ]
     );
   }
@@ -2191,7 +2963,55 @@ class LoanFacDatabase {
     return full;
   }
 
-  // ---------------- APP CONFIG (ADMIN CREDENTIAL) ----------------
+  // ---------------- APP CONFIG (BOOTSTRAP & SECURITY SETTINGS) ----------------
+  public async getBootstrapMetadata(): Promise<BootstrapMetadata | undefined> {
+    await this.ensureReady();
+    const row = await this.driver.get<{ value_json: string }>(
+      'SELECT value_json FROM app_config WHERE key = ?',
+      ['bootstrap_metadata']
+    );
+    return row ? (JSON.parse(row.value_json) as BootstrapMetadata) : undefined;
+  }
+
+  public async isBootstrapped(): Promise<boolean> {
+    const meta = await this.getBootstrapMetadata();
+    return Boolean(meta?.completed);
+  }
+
+  public async markBootstrapped(meta: BootstrapMetadata): Promise<void> {
+    await this.ensureReady();
+    await this.driver.run(
+      `INSERT INTO app_config (key, value_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value_json = excluded.value_json,
+         updated_at = excluded.updated_at`,
+      ['bootstrap_metadata', JSON.stringify(meta), new Date().toISOString()]
+    );
+  }
+
+  public async getSecuritySettings(): Promise<SecuritySettings> {
+    await this.ensureReady();
+    const row = await this.driver.get<{ value_json: string }>(
+      'SELECT value_json FROM app_config WHERE key = ?',
+      ['security_settings']
+    );
+    if (!row) return { ...DEFAULT_SECURITY_SETTINGS };
+    return { ...DEFAULT_SECURITY_SETTINGS, ...(JSON.parse(row.value_json) as Partial<SecuritySettings>) };
+  }
+
+  public async saveSecuritySettings(settings: SecuritySettings): Promise<void> {
+    await this.ensureReady();
+    await this.driver.run(
+      `INSERT INTO app_config (key, value_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value_json = excluded.value_json,
+         updated_at = excluded.updated_at`,
+      ['security_settings', JSON.stringify(settings), new Date().toISOString()]
+    );
+  }
+
   public async getAdminCredential(): Promise<AdminCredentialRecord | undefined> {
     await this.ensureReady();
     const row = await this.driver.get<{ value_json: string }>(
@@ -2211,6 +3031,103 @@ class LoanFacDatabase {
          updated_at = excluded.updated_at`,
       ['admin_credential', JSON.stringify(cred), new Date().toISOString()]
     );
+  }
+
+  // ---------------- BACKUP & SYNTHETIC RESET (SECTION 21.7 & 21.10) ----------------
+  public async exportLogicalBackup(): Promise<{
+    schemaVersion: string;
+    exportedAt: string;
+    dbEngine: 'postgres' | 'sqlite';
+    secretsExcluded: true;
+    counts: Record<string, number>;
+    data: {
+      policyRules: ProductPolicyRule[];
+      users: UserAccount[];
+      leads: Lead[];
+      applications: LoanApplication[];
+      openDecisions: OpenDecisionItem[];
+      releaseGates: ReleaseGateItem[];
+      securitySettings: SecuritySettings;
+      auditEvents: AuditEvent[];
+    };
+    sha256Checksum: string;
+  }> {
+    const [policyRules, users, leads, applications, openDecisions, releaseGates, securitySettings, auditEvents] =
+      await Promise.all([
+        this.getPolicies(),
+        this.getUsers(),
+        this.getLeads(),
+        this.getApplications(),
+        this.getOpenDecisions(),
+        this.getReleaseGates(),
+        this.getSecuritySettings(),
+        this.getAuditEvents(500),
+      ]);
+
+    const data = {
+      policyRules,
+      users,
+      leads,
+      applications,
+      openDecisions,
+      releaseGates,
+      securitySettings,
+      auditEvents,
+    };
+    const canonical = JSON.stringify(data);
+    const sha256Checksum = crypto.createHash('sha256').update(canonical).digest('hex');
+
+    return {
+      schemaVersion: '1.1.0-zero-cost',
+      exportedAt: new Date().toISOString(),
+      dbEngine: this.driver.kind,
+      secretsExcluded: true,
+      counts: {
+        policyRules: policyRules.length,
+        users: users.length,
+        leads: leads.length,
+        applications: applications.length,
+        openDecisions: openDecisions.length,
+        releaseGates: releaseGates.length,
+        auditEvents: auditEvents.length,
+      },
+      data,
+      sha256Checksum,
+    };
+  }
+
+  public async resetSyntheticDemoData(): Promise<{
+    policiesRestored: number;
+    leadsRestored: number;
+    applicationsRestored: number;
+    openDecisionsRestored: number;
+  }> {
+    await this.ensureReady();
+    // Preserves real users, credentials, bootstrap state, security settings, and audit trail
+    await this.driver.run('DELETE FROM leads');
+    await this.driver.run('DELETE FROM applications');
+    await this.driver.run('DELETE FROM policy_rules');
+    await this.driver.run('DELETE FROM open_decisions');
+    await this.driver.run('DELETE FROM idempotency_keys');
+
+    const policies = buildSeedPolicies();
+    for (const p of policies) await this.upsertPolicy(p);
+
+    const leads = buildSeedLeads();
+    for (const l of leads) await this.upsertLead(l);
+
+    const apps = buildSeedApplications();
+    for (const a of apps) await this.upsertApplication(a);
+
+    const decisions = buildSeedOpenDecisions();
+    for (const d of decisions) await this.upsertOpenDecision(d);
+
+    return {
+      policiesRestored: policies.length,
+      leadsRestored: leads.length,
+      applicationsRestored: apps.length,
+      openDecisionsRestored: decisions.length,
+    };
   }
 
   // ---------------- IDEMPOTENCY KEYS ----------------

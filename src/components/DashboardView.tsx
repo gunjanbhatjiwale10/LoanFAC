@@ -102,6 +102,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {currentUser.role === 'DSA_CONNECTOR' && currentUser.dsaCode
               ? ` · Partner Isolation (${currentUser.dsaCode})`
               : ''}
+            {' · '}Synthetic Test Data (Local Zero-Cost Baseline — not for live customer records)
           </p>
         </div>
 
