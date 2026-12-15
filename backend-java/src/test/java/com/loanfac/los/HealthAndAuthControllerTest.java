@@ -74,6 +74,26 @@ class HealthAndAuthControllerTest {
     }
 
     @Test
+    void readinessReturns200WhenDbUpAnd503WhenDbDownWhileLivenessRemainsUp() throws Exception {
+        when(identityRepository.pingDatabase()).thenReturn(true);
+        mockMvc.perform(get("/api/ready"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("READY"))
+            .andExpect(jsonPath("$.database").value("POSTGRESQL_CONNECTED"));
+
+        when(identityRepository.pingDatabase()).thenThrow(new RuntimeException("Connection refused"));
+        mockMvc.perform(get("/api/ready"))
+            .andExpect(status().isServiceUnavailable())
+            .andExpect(jsonPath("$.status").value("DOWN"))
+            .andExpect(jsonPath("$.database").value("ERROR"));
+
+        // Liveness probe must still respond 200 UP even when downstream DB is unreachable
+        mockMvc.perform(get("/api/health"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("UP"));
+    }
+
+    @Test
     void validationErrorsReturnStructuredRfc7807ProblemDetail() throws Exception {
         mockMvc.perform(post("/api/auth/login")
                 .contentType(MediaType.APPLICATION_JSON)
