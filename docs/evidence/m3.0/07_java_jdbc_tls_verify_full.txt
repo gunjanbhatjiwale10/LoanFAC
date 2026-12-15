@@ -1,0 +1,5 @@
+TLS_POSITIVE_VERIFY_FULL=PASS (ssl=true, proto=TLSv1.3)
+TLS_NEGATIVE_UNTRUSTED_CA=PASS (rejected: PSQLException)
+Dec 15, 2026 5:29:04 PM org.postgresql.ssl.PGjdbcHostnameVerifier verify
+SEVERE: Server name validation failed: certificate for host pg-mismatch.local dNSName entries subjectAltName, but none of them match. Assuming server name validation failed
+TLS_NEGATIVE_HOSTNAME_MISMATCH=PASS (rejected: PSQLException)

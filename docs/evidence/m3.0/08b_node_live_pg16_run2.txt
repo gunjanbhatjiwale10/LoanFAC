@@ -1,0 +1,150 @@
+
+> react-example@0.0.0 test
+> node --import tsx --test tests/m2-security.test.ts tests/m2-regression.test.ts
+
+TAP version 13
+# (node:13123) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: Sequence 7: Version-controlled SQL migrations, foreign-key integrity, and UNIQUE constraints are enforced
+ok 1 - Sequence 7: Version-controlled SQL migrations, foreign-key integrity, and UNIQUE constraints are enforced
+  ---
+  duration_ms: 66.679465
+  type: 'test'
+  ...
+# Subtest: Sequence 3 & 5: Local audited System Administrator recovery CLI unlocks admin, revokes sessions, enforces mustChangePassword, and audits without secret leakage
+ok 2 - Sequence 3 & 5: Local audited System Administrator recovery CLI unlocks admin, revokes sessions, enforces mustChangePassword, and audits without secret leakage
+  ---
+  duration_ms: 2382.032651
+  type: 'test'
+  ...
+# Subtest: Sequence 5: Password reset prevents account enumeration and explicitly labels local delivery as DEVELOPMENT ONLY
+ok 3 - Sequence 5: Password reset prevents account enumeration and explicitly labels local delivery as DEVELOPMENT ONLY
+  ---
+  duration_ms: 208.107064
+  type: 'test'
+  ...
+# Subtest: Sequence 6: Direct API server-side RBAC enforcement verified across all 13 LoanFAC roles
+ok 4 - Sequence 6: Direct API server-side RBAC enforcement verified across all 13 LoanFAC roles
+  ---
+  duration_ms: 1502.192367
+  type: 'test'
+  ...
+# Subtest: Sequence 8: Full 11-module LoanFAC business regression (Dashboard, Lead, Application, Parties, Docs/Malware, Credit/Deviation, Legal, Technical, Sanction, Disbursement, MIS)
+ok 5 - Sequence 8: Full 11-module LoanFAC business regression (Dashboard, Lead, Application, Parties, Docs/Malware, Credit/Deviation, Legal, Technical, Sanction, Disbursement, MIS)
+  ---
+  duration_ms: 1325.13468
+  type: 'test'
+  ...
+# (node:13192) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: Workstream 1: First-admin bootstrap enforces mandatory LOS_BOOTSTRAP_SECRET, constant-time check, permanent disable, and audit logging
+ok 6 - Workstream 1: First-admin bootstrap enforces mandatory LOS_BOOTSTRAP_SECRET, constant-time check, permanent disable, and audit logging
+  ---
+  duration_ms: 305.539047
+  type: 'test'
+  ...
+# Subtest: Workstream 1: Concurrent first-admin bootstrap attempts allow exactly one administrator atomically
+ok 7 - Workstream 1: Concurrent first-admin bootstrap attempts allow exactly one administrator atomically
+  ---
+  duration_ms: 116.179628
+  type: 'test'
+  ...
+# Subtest: Workstream 2: Salted scrypt password hashing works and credentials are never exposed in APIs or backups
+ok 8 - Workstream 2: Salted scrypt password hashing works and credentials are never exposed in APIs or backups
+  ---
+  duration_ms: 396.750763
+  type: 'test'
+  ...
+# Subtest: Workstream 2: TOTP secrets are encrypted at rest with AES-256-GCM and fail closed on missing/invalid/wrong keys
+ok 9 - Workstream 2: TOTP secrets are encrypted at rest with AES-256-GCM and fail closed on missing/invalid/wrong keys
+  ---
+  duration_ms: 188.043928
+  type: 'test'
+  ...
+# Subtest: Workstream 4: Invalid logins trigger temporary lockout and revoke active sessions
+ok 10 - Workstream 4: Invalid logins trigger temporary lockout and revoke active sessions
+  ---
+  duration_ms: 463.201916
+  type: 'test'
+  ...
+# Subtest: Workstream 3: Password reset enforces admin re-auth, local-only label, zero log leaks, expiry, and atomic single-use
+ok 11 - Workstream 3: Password reset enforces admin re-auth, local-only label, zero log leaks, expiry, and atomic single-use
+  ---
+  duration_ms: 628.721817
+  type: 'test'
+  ...
+# Subtest: Workstream 4: TOTP enrollment validates real RFC 6238 codes and server enforces MFA policy
+ok 12 - Workstream 4: TOTP enrollment validates real RFC 6238 codes and server enforces MFA policy
+  ---
+  duration_ms: 445.369666
+  type: 'test'
+  ...
+# Subtest: Workstream 4: Server-side RBAC restricts privileged APIs and release builds disable role simulation
+ok 13 - Workstream 4: Server-side RBAC restricts privileged APIs and release builds disable role simulation
+  ---
+  duration_ms: 488.276841
+  type: 'test'
+  ...
+# Subtest: Workstream 4: Last active System Administrator cannot be deactivated, suspended, archived, locked, or demoted
+ok 14 - Workstream 4: Last active System Administrator cannot be deactivated, suspended, archived, locked, or demoted
+  ---
+  duration_ms: 317.275986
+  type: 'test'
+  ...
+# Subtest: Workstream 2 & 4: Session expiry, logout, password change, and role change revoke prior sessions
+ok 15 - Workstream 2 & 4: Session expiry, logout, password change, and role change revoke prior sessions
+  ---
+  duration_ms: 366.744001
+  type: 'test'
+  ...
+# Subtest: Workstream 5: SQLite schema, legacy v1.0 upgrade migration, rollback, concurrent writes, restart persistence, and backup/restore
+ok 16 - Workstream 5: SQLite schema, legacy v1.0 upgrade migration, rollback, concurrent writes, restart persistence, and backup/restore
+  ---
+  duration_ms: 265.216974
+  type: 'test'
+  ...
+# Subtest: Workstream 5: PostgreSQL SQL placeholder translation & transaction contract verification
+ok 17 - Workstream 5: PostgreSQL SQL placeholder translation & transaction contract verification
+  ---
+  duration_ms: 0.730804
+  type: 'test'
+  ...
+# Subtest: M2.1 Gate Closure (DEF-M2.1-003): Single-use TOTP time-step acceptance and concurrent replay rejection without secret leakage
+ok 18 - M2.1 Gate Closure (DEF-M2.1-003): Single-use TOTP time-step acceptance and concurrent replay rejection without secret leakage
+  ---
+  duration_ms: 732.828306
+  type: 'test'
+  ...
+# Subtest: M2.1 Gate Closure (DEF-M2.1-004): Remote PostgreSQL connections enforce strict TLS certificate & hostname verification
+ok 19 - M2.1 Gate Closure (DEF-M2.1-004): Remote PostgreSQL connections enforce strict TLS certificate & hostname verification
+  ---
+  duration_ms: 2.027174
+  type: 'test'
+  ...
+# Subtest: M3.0-04: TOTP replay protection is deterministic, isolated, and repeatable across clean and reused databases
+ok 20 - M3.0-04: TOTP replay protection is deterministic, isolated, and repeatable across clean and reused databases
+  ---
+  duration_ms: 661.069273
+  type: 'test'
+  ...
+# Subtest: M3.0-05: Remote PostgreSQL TLS config rejects untrusted, hostname-mismatched, and expired certificates in live TLS handshakes
+ok 21 - M3.0-05: Remote PostgreSQL TLS config rejects untrusted, hostname-mismatched, and expired certificates in live TLS handshakes
+  ---
+  duration_ms: 1803.452184
+  type: 'test'
+  ...
+# Subtest: Workstream 5 (Live PostgreSQL): Schema creation, bootstrap, persistence, and backup/restore against TEST_POSTGRES_URL
+ok 22 - Workstream 5 (Live PostgreSQL): Schema creation, bootstrap, persistence, and backup/restore against TEST_POSTGRES_URL
+  ---
+  duration_ms: 414.796448
+  type: 'test'
+  ...
+1..22
+# tests 22
+# suites 0
+# pass 22
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 15761.553601

@@ -1,0 +1,145 @@
+[INFO] Scanning for projects...
+[INFO] 
+[INFO] ------------------< com.loanfac:loanfac-los-backend >-------------------
+[INFO] Building LoanFAC LOS Java/Spring Boot Backend Foundation 0.1.0-M3-FOUNDATION
+[INFO]   from pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- clean:3.4.1:clean (default-clean) @ loanfac-los-backend ---
+[INFO] 
+[INFO] --- checkstyle:3.6.0:check (checkstyle-validate) @ loanfac-los-backend ---
+[INFO] Starting audit...
+Audit done.
+[INFO] You have 0 Checkstyle violations.
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ loanfac-los-backend ---
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] Copying 1 resource from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ loanfac-los-backend ---
+[INFO] Recompiling the module because of changed source code.
+[INFO] Compiling 14 source files with javac [debug parameters release 21] to target/classes
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ loanfac-los-backend ---
+[INFO] skip non existing resourceDirectory /app/applet/backend-java/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ loanfac-los-backend ---
+[INFO] Recompiling the module because of changed dependency.
+[INFO] Compiling 4 source files with javac [debug parameters release 21] to target/test-classes
+[INFO] 
+[INFO] --- surefire:3.5.2:test (default-test) @ loanfac-los-backend ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running com.loanfac.los.CryptoServiceTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.183 s -- in com.loanfac.los.CryptoServiceTest
+[INFO] Running com.loanfac.los.HealthAndAuthControllerTest
+17:27:15.823 [main] INFO org.springframework.test.context.support.AnnotationConfigContextLoaderUtils -- Could not detect default configuration classes for test class [com.loanfac.los.HealthAndAuthControllerTest]: HealthAndAuthControllerTest does not declare any static, non-private, non-final, nested classes annotated with @Configuration.
+17:27:16.098 [main] INFO org.springframework.boot.test.context.SpringBootTestContextBootstrapper -- Found @SpringBootConfiguration com.loanfac.los.LoanFacLosApplication for test class com.loanfac.los.HealthAndAuthControllerTest
+
+  .   ____          _            __ _ _
+ /\\ / ___'_ __ _ _(_)_ __  __ _ \ \ \ \
+( ( )\___ | '_ | '_| | '_ \/ _` | \ \ \ \
+ \\/  ___)| |_)| | | | | || (_| |  ) ) ) )
+  '  |____| .__|_| |_|_| |_\__, | / / / /
+ =========|_|==============|___/=/_/_/_/
+
+ :: Spring Boot ::                (v3.4.3)
+
+2026-12-15T17:27:16.867Z  INFO 12346 --- [loanfac-los-backend] [           main] c.l.los.HealthAndAuthControllerTest      : Starting HealthAndAuthControllerTest using Java 21.0.13.1 with PID 12346 (started by root in /app/applet/backend-java)
+2026-12-15T17:27:16.869Z  INFO 12346 --- [loanfac-los-backend] [           main] c.l.los.HealthAndAuthControllerTest      : No active profile set, falling back to 1 default profile: "default"
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build what is described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/root/.m2/repository/net/bytebuddy/byte-buddy-agent/1.15.11/byte-buddy-agent-1.15.11.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+2026-12-15T17:27:20.485Z  WARN 12346 --- [loanfac-los-backend] [           main] .s.s.UserDetailsServiceAutoConfiguration : 
+
+Using generated security password: d1f82614-e03d-4497-87a5-cecedd238a29
+
+This generated password is for development use only. Your security configuration must be updated before running your application in production.
+
+2026-12-15T17:27:20.535Z  INFO 12346 --- [loanfac-los-backend] [           main] r$InitializeUserDetailsManagerConfigurer : Global AuthenticationManager configured with UserDetailsService bean with name inMemoryUserDetailsManager
+2026-12-15T17:27:21.586Z  INFO 12346 --- [loanfac-los-backend] [           main] o.s.b.t.m.w.SpringBootMockServletContext : Initializing Spring TestDispatcherServlet ''
+2026-12-15T17:27:21.586Z  INFO 12346 --- [loanfac-los-backend] [           main] o.s.t.web.servlet.TestDispatcherServlet  : Initializing Servlet ''
+2026-12-15T17:27:21.588Z  INFO 12346 --- [loanfac-los-backend] [           main] o.s.t.web.servlet.TestDispatcherServlet  : Completed initialization in 1 ms
+2026-12-15T17:27:21.651Z  INFO 12346 --- [loanfac-los-backend] [           main] c.l.los.HealthAndAuthControllerTest      : Started HealthAndAuthControllerTest in 5.418 seconds (process running for 8.265)
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 6.780 s -- in com.loanfac.los.HealthAndAuthControllerTest
+[INFO] Running com.loanfac.los.PostgresTlsStartupValidatorTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.005 s -- in com.loanfac.los.PostgresTlsStartupValidatorTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] --- jar:3.4.2:jar (default-jar) @ loanfac-los-backend ---
+[INFO] Building jar: /app/applet/backend-java/target/loanfac-los-backend-0.1.0-M3-FOUNDATION.jar
+[INFO] 
+[INFO] --- spring-boot:3.4.3:repackage (repackage) @ loanfac-los-backend ---
+[INFO] Replacing main artifact /app/applet/backend-java/target/loanfac-los-backend-0.1.0-M3-FOUNDATION.jar with repackaged archive, adding nested dependencies in BOOT-INF/.
+[INFO] The original artifact has been renamed to /app/applet/backend-java/target/loanfac-los-backend-0.1.0-M3-FOUNDATION.jar.original
+[INFO] 
+[INFO] --- failsafe:3.5.2:integration-test (default) @ loanfac-los-backend ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running com.loanfac.los.PostgreSqlFoundationIT
+17:27:24.823 [main] INFO org.springframework.test.context.support.AnnotationConfigContextLoaderUtils -- Could not detect default configuration classes for test class [com.loanfac.los.PostgreSqlFoundationIT]: PostgreSqlFoundationIT does not declare any static, non-private, non-final, nested classes annotated with @Configuration.
+17:27:24.980 [main] INFO org.springframework.boot.test.context.SpringBootTestContextBootstrapper -- Found @SpringBootConfiguration com.loanfac.los.LoanFacLosApplication for test class com.loanfac.los.PostgreSqlFoundationIT
+
+  .   ____          _            __ _ _
+ /\\ / ___'_ __ _ _(_)_ __  __ _ \ \ \ \
+( ( )\___ | '_ | '_| | '_ \/ _` | \ \ \ \
+ \\/  ___)| |_)| | | | | || (_| |  ) ) ) )
+  '  |____| .__|_| |_|_| |_\__, | / / / /
+ =========|_|==============|___/=/_/_/_/
+
+ :: Spring Boot ::                (v3.4.3)
+
+2026-12-15T17:27:25.833Z  INFO 12404 --- [loanfac-los-backend] [           main] com.loanfac.los.PostgreSqlFoundationIT   : Starting PostgreSqlFoundationIT using Java 21.0.13.1 with PID 12404 (started by root in /app/applet/backend-java)
+2026-12-15T17:27:25.842Z  INFO 12404 --- [loanfac-los-backend] [           main] com.loanfac.los.PostgreSqlFoundationIT   : No active profile set, falling back to 1 default profile: "default"
+2026-12-15T17:27:28.670Z  INFO 12404 --- [loanfac-los-backend] [           main] com.zaxxer.hikari.HikariDataSource       : HikariPool-1 - Starting...
+2026-12-15T17:27:29.227Z  INFO 12404 --- [loanfac-los-backend] [           main] com.zaxxer.hikari.pool.HikariPool        : HikariPool-1 - Added connection org.postgresql.jdbc.PgConnection@6f867b0c
+2026-12-15T17:27:29.229Z  INFO 12404 --- [loanfac-los-backend] [           main] com.zaxxer.hikari.HikariDataSource       : HikariPool-1 - Start completed.
+2026-12-15T17:27:29.268Z  INFO 12404 --- [loanfac-los-backend] [           main] org.flywaydb.core.FlywayExecutor         : Database: jdbc:postgresql://127.0.0.1:5432/loanfac_m30_it (PostgreSQL 16.16)
+2026-12-15T17:27:29.333Z  INFO 12404 --- [loanfac-los-backend] [           main] o.f.c.i.s.JdbcTableSchemaHistory         : Schema history table "public"."flyway_schema_history" does not exist yet
+2026-12-15T17:27:29.338Z  INFO 12404 --- [loanfac-los-backend] [           main] o.f.core.internal.command.DbValidate     : Successfully validated 1 migration (execution time 00:00.030s)
+2026-12-15T17:27:29.363Z  INFO 12404 --- [loanfac-los-backend] [           main] o.f.c.i.s.JdbcTableSchemaHistory         : Creating Schema History table "public"."flyway_schema_history" ...
+2026-12-15T17:27:29.519Z  INFO 12404 --- [loanfac-los-backend] [           main] o.f.core.internal.command.DbMigrate      : Current version of schema "public": << Empty Schema >>
+2026-12-15T17:27:29.557Z  INFO 12404 --- [loanfac-los-backend] [           main] o.f.core.internal.command.DbMigrate      : Migrating schema "public" to version "1 - initial core and iam schema"
+2026-12-15T17:27:29.670Z  INFO 12404 --- [loanfac-los-backend] [           main] o.f.core.internal.command.DbMigrate      : Successfully applied 1 migration to schema "public", now at version v1 (execution time 00:00.085s)
+2026-12-15T17:27:30.236Z  WARN 12404 --- [loanfac-los-backend] [           main] .s.s.UserDetailsServiceAutoConfiguration : 
+
+Using generated security password: a230826b-f845-487e-9419-428c91d4f22e
+
+This generated password is for development use only. Your security configuration must be updated before running your application in production.
+
+2026-12-15T17:27:30.264Z  INFO 12404 --- [loanfac-los-backend] [           main] r$InitializeUserDetailsManagerConfigurer : Global AuthenticationManager configured with UserDetailsService bean with name inMemoryUserDetailsManager
+2026-12-15T17:27:31.030Z  INFO 12404 --- [loanfac-los-backend] [           main] o.s.b.a.e.web.EndpointLinksResolver      : Exposing 1 endpoint beneath base path '/actuator'
+2026-12-15T17:27:31.847Z  INFO 12404 --- [loanfac-los-backend] [           main] com.loanfac.los.PostgreSqlFoundationIT   : Started PostgreSqlFoundationIT in 6.65 seconds (process running for 8.077)
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build what is described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/root/.m2/repository/net/bytebuddy/byte-buddy-agent/1.15.11/byte-buddy-agent-1.15.11.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 10.31 s -- in com.loanfac.los.PostgreSqlFoundationIT
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] --- failsafe:3.5.2:verify (default) @ loanfac-los-backend ---
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  31.042 s
+[INFO] Finished at: 2026-12-15T17:27:35Z
+[INFO] ------------------------------------------------------------------------

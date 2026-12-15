@@ -1,0 +1,30 @@
+=== Live Spring Boot JAR Boot 1 (port 18081) ===
+1. GET /api/health: {"dbEngine":"postgres","timestamp":"2026-12-15T17:28:48.550837316Z","service":"loanfac-los-java-foundation","status":"UP"} [HTTP 200]
+2. GET /api/ready (DB UP): {"status":"READY","timestamp":"2026-12-15T17:28:48.579651843Z","database":"POSTGRESQL_CONNECTED"} [HTTP 200]
+3. GET /api/auth/config (pre-bootstrap): {"dbEngine":"postgres","releaseBuild":false,"bootstrapSecretConfigured":true,"totpEncryptionKeyConfigured":true,"bootstrapSecretRequired":true,"bootstrapped":false} [HTTP 200]
+4. GET /api/auth/me (unauthenticated): HTTP 401
+5. POST /api/iam/bootstrap (wrong secret): HTTP 403
+6. POST /api/iam/bootstrap (valid): HTTP 201 (opaque_token_len=64, redacted)
+7. POST /api/iam/bootstrap (repeat after lock): HTTP 410
+8. GET /api/auth/me (authenticated): {"sessionExpiresAt":"2026-12-16T01:28:48.926365Z","user":{"id":"ADM-001","branch":"HQ","region":"All","email":"admin@loanfac.local","name":"Synth Admin","role":"SYSTEM_ADMIN"},"mfaVerified":true} [HTTP 200]
+9. POST /api/iam/users (create Credit Manager): HTTP 201
+10. GET /api/iam/users: HTTP 200 (password_hash_leaked=0, totp_secret_leaked=0)
+11. PATCH /api/iam/users/ADM-001 (last-admin protection): HTTP 409
+12. POST /api/auth/login (non-admin): HTTP 200 (opaque_token_len=64, redacted)
+13. GET /api/iam/users (non-admin RBAC denial): HTTP 403
+14. PATCH /api/iam/users/USR-CM-01 (unsupported role rejected): HTTP 400
+15. PATCH /api/iam/users/USR-CM-01 (valid REGIONAL_MANAGER update): HTTP 200
+16. GET /api/auth/me (non-admin session revoked after role change): HTTP 401
+17. POST /api/iam/users/USR-CM-01/password-reset: HTTP 201 (deliveryMode=DEVELOPMENT ONLY, token_redacted)
+18. POST /api/auth/complete-password-reset (valid single-use): HTTP 200
+19. POST /api/auth/complete-password-reset (reuse rejected): HTTP 400
+20. POST /api/auth/logout: HTTP 200
+21. GET /api/auth/me (revoked admin token): HTTP 401
+=== Live DB Outage Check: /api/ready -> 503 while /api/health -> 200 ===
+DB DOWN GET /api/health: {"dbEngine":"postgres","timestamp":"2026-12-15T17:28:50.734034599Z","service":"loanfac-los-java-foundation","status":"UP"} [HTTP 200]
+DB DOWN GET /api/ready: {"database":"ERROR","status":"DOWN"} [HTTP 503]
+DB RESTORED GET /api/ready: {"status":"READY","timestamp":"2026-12-15T17:28:50.987917602Z","database":"POSTGRESQL_CONNECTED"} [HTTP 200]
+=== Live Spring Boot JAR Restart Persistence (Boot 2) ===
+BOOT 2 GET /api/ready: {"status":"READY","database":"POSTGRESQL_CONNECTED","timestamp":"2026-12-15T17:29:01.171076793Z"} [HTTP 200]
+BOOT 2 GET /api/auth/config: {"dbEngine":"postgres","bootstrapped":true,"bootstrapSecretRequired":true,"totpEncryptionKeyConfigured":true,"bootstrapSecretConfigured":true,"releaseBuild":false} [HTTP 200]
+BOOT 2 POST /api/auth/login (rotated password persisted): HTTP 200

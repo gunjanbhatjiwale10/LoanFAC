@@ -1,0 +1,18 @@
+=== Invalid SQL Migration Transactional Rollback ===
+BEGIN
+CREATE TABLE
+ERROR:  division by zero
+EXIT_CODE=1
+TABLE_AFTER_ROLLBACK=NONE
+=== PostgreSQL 16 Daemon Restart Persistence ===
+CREATE TABLE
+INSERT 0 1
+waiting for server to shut down.... done
+server stopped
+waiting for server to start.... done
+server started
+ id |           marker            
+----+-----------------------------
+  1 | persisted-across-pg-restart
+(1 row)
+

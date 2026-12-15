@@ -1,0 +1,359 @@
+=== Clean Extraction Verification of loanfac-los-m3.0-final-closure-release.zip ===
+Timestamp: 2026-12-15T17:34:42+00:00
+--- 1. bun install --frozen-lockfile ---
+bun install v1.4.5 (a7733435c)
+
++ @eslint/js@10.0.1
++ @types/express@4.17.25
++ @types/node@22.20.8
++ @types/react@19.3.3
++ @types/react-dom@19.3.0
++ autoprefixer@10.7.1
++ esbuild@0.25.12
++ eslint@10.17.0
++ prettier@3.10.3
++ tailwindcss@4.3.5
++ tsx@4.23.16
++ typescript@7.0.2
++ typescript-eslint@8.76.0
++ @google/genai@2.32.0
++ @tailwindcss/vite@4.3.5
++ @types/pg@8.23.1
++ @vitejs/plugin-react@6.3.1
++ dotenv@17.4.2
++ express@4.22.3
++ lucide-react@0.546.0
++ motion@12.43.0
++ pg@8.23.1
++ react@19.3.1
++ react-dom@19.3.1
++ vite@8.4.3
+
+284 packages installed [763.00ms]
+
+Blocked 2 postinstalls. Run `bun pm untrusted` for details.
+--- 2. npm run lint ---
+
+> react-example@0.0.0 lint
+> tsc --noEmit && eslint .
+
+--- 3. npm run build ---
+
+> react-example@0.0.0 build
+> vite build
+
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:22:40). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+vite v8.4.3 building client environment for production...
+transforming...
+✓ 1678 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   1.23 kB │ gzip:   0.54 kB
+dist/assets/index-DCe6onRx.css   36.52 kB │ gzip:   7.18 kB
+dist/assets/index-sRKptnRP.js   845.97 kB │ gzip: 198.39 kB
+
+[plugin builtin:vite-reporter] 
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 804ms
+--- 4. npm test (Live PG 16) ---
+
+> react-example@0.0.0 test
+> node --import tsx --test tests/m2-security.test.ts tests/m2-regression.test.ts
+
+TAP version 13
+# (node:13478) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: Sequence 7: Version-controlled SQL migrations, foreign-key integrity, and UNIQUE constraints are enforced
+ok 1 - Sequence 7: Version-controlled SQL migrations, foreign-key integrity, and UNIQUE constraints are enforced
+  ---
+  duration_ms: 47.391567
+  type: 'test'
+  ...
+# Subtest: Sequence 3 & 5: Local audited System Administrator recovery CLI unlocks admin, revokes sessions, enforces mustChangePassword, and audits without secret leakage
+ok 2 - Sequence 3 & 5: Local audited System Administrator recovery CLI unlocks admin, revokes sessions, enforces mustChangePassword, and audits without secret leakage
+  ---
+  duration_ms: 2227.436169
+  type: 'test'
+  ...
+# Subtest: Sequence 5: Password reset prevents account enumeration and explicitly labels local delivery as DEVELOPMENT ONLY
+ok 3 - Sequence 5: Password reset prevents account enumeration and explicitly labels local delivery as DEVELOPMENT ONLY
+  ---
+  duration_ms: 200.686875
+  type: 'test'
+  ...
+# Subtest: Sequence 6: Direct API server-side RBAC enforcement verified across all 13 LoanFAC roles
+ok 4 - Sequence 6: Direct API server-side RBAC enforcement verified across all 13 LoanFAC roles
+  ---
+  duration_ms: 1465.288888
+  type: 'test'
+  ...
+# Subtest: Sequence 8: Full 11-module LoanFAC business regression (Dashboard, Lead, Application, Parties, Docs/Malware, Credit/Deviation, Legal, Technical, Sanction, Disbursement, MIS)
+ok 5 - Sequence 8: Full 11-module LoanFAC business regression (Dashboard, Lead, Application, Parties, Docs/Malware, Credit/Deviation, Legal, Technical, Sanction, Disbursement, MIS)
+  ---
+  duration_ms: 1216.296161
+  type: 'test'
+  ...
+# (node:13554) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: Workstream 1: First-admin bootstrap enforces mandatory LOS_BOOTSTRAP_SECRET, constant-time check, permanent disable, and audit logging
+ok 6 - Workstream 1: First-admin bootstrap enforces mandatory LOS_BOOTSTRAP_SECRET, constant-time check, permanent disable, and audit logging
+  ---
+  duration_ms: 300.639081
+  type: 'test'
+  ...
+# Subtest: Workstream 1: Concurrent first-admin bootstrap attempts allow exactly one administrator atomically
+ok 7 - Workstream 1: Concurrent first-admin bootstrap attempts allow exactly one administrator atomically
+  ---
+  duration_ms: 113.196556
+  type: 'test'
+  ...
+# Subtest: Workstream 2: Salted scrypt password hashing works and credentials are never exposed in APIs or backups
+ok 8 - Workstream 2: Salted scrypt password hashing works and credentials are never exposed in APIs or backups
+  ---
+  duration_ms: 408.700703
+  type: 'test'
+  ...
+# Subtest: Workstream 2: TOTP secrets are encrypted at rest with AES-256-GCM and fail closed on missing/invalid/wrong keys
+ok 9 - Workstream 2: TOTP secrets are encrypted at rest with AES-256-GCM and fail closed on missing/invalid/wrong keys
+  ---
+  duration_ms: 188.937747
+  type: 'test'
+  ...
+# Subtest: Workstream 4: Invalid logins trigger temporary lockout and revoke active sessions
+ok 10 - Workstream 4: Invalid logins trigger temporary lockout and revoke active sessions
+  ---
+  duration_ms: 471.66643
+  type: 'test'
+  ...
+# Subtest: Workstream 3: Password reset enforces admin re-auth, local-only label, zero log leaks, expiry, and atomic single-use
+ok 11 - Workstream 3: Password reset enforces admin re-auth, local-only label, zero log leaks, expiry, and atomic single-use
+  ---
+  duration_ms: 611.872515
+  type: 'test'
+  ...
+# Subtest: Workstream 4: TOTP enrollment validates real RFC 6238 codes and server enforces MFA policy
+ok 12 - Workstream 4: TOTP enrollment validates real RFC 6238 codes and server enforces MFA policy
+  ---
+  duration_ms: 426.951009
+  type: 'test'
+  ...
+# Subtest: Workstream 4: Server-side RBAC restricts privileged APIs and release builds disable role simulation
+ok 13 - Workstream 4: Server-side RBAC restricts privileged APIs and release builds disable role simulation
+  ---
+  duration_ms: 464.024333
+  type: 'test'
+  ...
+# Subtest: Workstream 4: Last active System Administrator cannot be deactivated, suspended, archived, locked, or demoted
+ok 14 - Workstream 4: Last active System Administrator cannot be deactivated, suspended, archived, locked, or demoted
+  ---
+  duration_ms: 295.214335
+  type: 'test'
+  ...
+# Subtest: Workstream 2 & 4: Session expiry, logout, password change, and role change revoke prior sessions
+ok 15 - Workstream 2 & 4: Session expiry, logout, password change, and role change revoke prior sessions
+  ---
+  duration_ms: 339.066957
+  type: 'test'
+  ...
+# Subtest: Workstream 5: SQLite schema, legacy v1.0 upgrade migration, rollback, concurrent writes, restart persistence, and backup/restore
+ok 16 - Workstream 5: SQLite schema, legacy v1.0 upgrade migration, rollback, concurrent writes, restart persistence, and backup/restore
+  ---
+  duration_ms: 243.370217
+  type: 'test'
+  ...
+# Subtest: Workstream 5: PostgreSQL SQL placeholder translation & transaction contract verification
+ok 17 - Workstream 5: PostgreSQL SQL placeholder translation & transaction contract verification
+  ---
+  duration_ms: 0.621599
+  type: 'test'
+  ...
+# Subtest: M2.1 Gate Closure (DEF-M2.1-003): Single-use TOTP time-step acceptance and concurrent replay rejection without secret leakage
+ok 18 - M2.1 Gate Closure (DEF-M2.1-003): Single-use TOTP time-step acceptance and concurrent replay rejection without secret leakage
+  ---
+  duration_ms: 1084.448561
+  type: 'test'
+  ...
+# Subtest: M2.1 Gate Closure (DEF-M2.1-004): Remote PostgreSQL connections enforce strict TLS certificate & hostname verification
+ok 19 - M2.1 Gate Closure (DEF-M2.1-004): Remote PostgreSQL connections enforce strict TLS certificate & hostname verification
+  ---
+  duration_ms: 1.82234
+  type: 'test'
+  ...
+# Subtest: M3.0-04: TOTP replay protection is deterministic, isolated, and repeatable across clean and reused databases
+ok 20 - M3.0-04: TOTP replay protection is deterministic, isolated, and repeatable across clean and reused databases
+  ---
+  duration_ms: 651.53082
+  type: 'test'
+  ...
+# Subtest: M3.0-05: Remote PostgreSQL TLS config rejects untrusted, hostname-mismatched, and expired certificates in live TLS handshakes
+ok 21 - M3.0-05: Remote PostgreSQL TLS config rejects untrusted, hostname-mismatched, and expired certificates in live TLS handshakes
+  ---
+  duration_ms: 2114.224221
+  type: 'test'
+  ...
+# Subtest: Workstream 5 (Live PostgreSQL): Schema creation, bootstrap, persistence, and backup/restore against TEST_POSTGRES_URL
+ok 22 - Workstream 5 (Live PostgreSQL): Schema creation, bootstrap, persistence, and backup/restore against TEST_POSTGRES_URL
+  ---
+  duration_ms: 363.354128
+  type: 'test'
+  ...
+1..22
+# tests 22
+# suites 0
+# pass 22
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 16348.976798
+--- 5. mvn -f backend-java/pom.xml -B clean verify (Live PG 16) ---
+[INFO] Scanning for projects...
+[INFO] 
+[INFO] ------------------< com.loanfac:loanfac-los-backend >-------------------
+[INFO] Building LoanFAC LOS Java/Spring Boot Backend Foundation 0.1.0-M3-FOUNDATION
+[INFO]   from pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- clean:3.4.1:clean (default-clean) @ loanfac-los-backend ---
+[INFO] 
+[INFO] --- checkstyle:3.6.0:check (checkstyle-validate) @ loanfac-los-backend ---
+[INFO] Starting audit...
+Audit done.
+[INFO] You have 0 Checkstyle violations.
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ loanfac-los-backend ---
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] Copying 1 resource from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ loanfac-los-backend ---
+[INFO] Recompiling the module because of changed source code.
+[INFO] Compiling 14 source files with javac [debug parameters release 21] to target/classes
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ loanfac-los-backend ---
+[INFO] skip non existing resourceDirectory /tmp/loanfac-m3.0-final-verify/backend-java/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ loanfac-los-backend ---
+[INFO] Recompiling the module because of changed dependency.
+[INFO] Compiling 4 source files with javac [debug parameters release 21] to target/test-classes
+[INFO] 
+[INFO] --- surefire:3.5.2:test (default-test) @ loanfac-los-backend ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running com.loanfac.los.CryptoServiceTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.025 s -- in com.loanfac.los.CryptoServiceTest
+[INFO] Running com.loanfac.los.HealthAndAuthControllerTest
+17:35:16.958 [main] INFO org.springframework.test.context.support.AnnotationConfigContextLoaderUtils -- Could not detect default configuration classes for test class [com.loanfac.los.HealthAndAuthControllerTest]: HealthAndAuthControllerTest does not declare any static, non-private, non-final, nested classes annotated with @Configuration.
+17:35:17.235 [main] INFO org.springframework.boot.test.context.SpringBootTestContextBootstrapper -- Found @SpringBootConfiguration com.loanfac.los.LoanFacLosApplication for test class com.loanfac.los.HealthAndAuthControllerTest
+
+  .   ____          _            __ _ _
+ /\\ / ___'_ __ _ _(_)_ __  __ _ \ \ \ \
+( ( )\___ | '_ | '_| | '_ \/ _` | \ \ \ \
+ \\/  ___)| |_)| | | | | || (_| |  ) ) ) )
+  '  |____| .__|_| |_|_| |_\__, | / / / /
+ =========|_|==============|___/=/_/_/_/
+
+ :: Spring Boot ::                (v3.4.3)
+
+2026-12-15T17:35:18.067Z  INFO 13651 --- [loanfac-los-backend] [           main] c.l.los.HealthAndAuthControllerTest      : Starting HealthAndAuthControllerTest using Java 21.0.13.1 with PID 13651 (started by root in /tmp/loanfac-m3.0-final-verify/backend-java)
+2026-12-15T17:35:18.069Z  INFO 13651 --- [loanfac-los-backend] [           main] c.l.los.HealthAndAuthControllerTest      : No active profile set, falling back to 1 default profile: "default"
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build what is described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org/mockito/Mockito.html#0.3
+WARNING: A Java agent has been loaded dynamically (/root/.m2/repository/net/bytebuddy/byte-buddy-agent/1.15.11/byte-buddy-agent-1.15.11.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+2026-12-15T17:35:21.522Z  WARN 13651 --- [loanfac-los-backend] [           main] .s.s.UserDetailsServiceAutoConfiguration : 
+
+Using generated security password: 542fdc2b-c02c-4b0e-9cf5-972139f82380
+
+This generated password is for development use only. Your security configuration must be updated before running your application in production.
+
+2026-12-15T17:35:21.549Z  INFO 13651 --- [loanfac-los-backend] [           main] r$InitializeUserDetailsManagerConfigurer : Global AuthenticationManager configured with UserDetailsService bean with name inMemoryUserDetailsManager
+2026-12-15T17:35:22.649Z  INFO 13651 --- [loanfac-los-backend] [           main] o.s.b.t.m.w.SpringBootMockServletContext : Initializing Spring TestDispatcherServlet ''
+2026-12-15T17:35:22.650Z  INFO 13651 --- [loanfac-los-backend] [           main] o.s.t.web.servlet.TestDispatcherServlet  : Initializing Servlet ''
+2026-12-15T17:35:22.651Z  INFO 13651 --- [loanfac-los-backend] [           main] o.s.t.web.servlet.TestDispatcherServlet  : Completed initialization in 1 ms
+2026-12-15T17:35:22.691Z  INFO 13651 --- [loanfac-los-backend] [           main] c.l.los.HealthAndAuthControllerTest      : Started HealthAndAuthControllerTest in 5.271 seconds (process running for 7.767)
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 6.540 s -- in com.loanfac.los.HealthAndAuthControllerTest
+[INFO] Running com.loanfac.los.PostgresTlsStartupValidatorTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.007 s -- in com.loanfac.los.PostgresTlsStartupValidatorTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] --- jar:3.4.2:jar (default-jar) @ loanfac-los-backend ---
+[INFO] Building jar: /tmp/loanfac-m3.0-final-verify/backend-java/target/loanfac-los-backend-0.1.0-M3-FOUNDATION.jar
+[INFO] 
+[INFO] --- spring-boot:3.4.3:repackage (repackage) @ loanfac-los-backend ---
+[INFO] Replacing main artifact /tmp/loanfac-m3.0-final-verify/backend-java/target/loanfac-los-backend-0.1.0-M3-FOUNDATION.jar with repackaged archive, adding nested dependencies in BOOT-INF/.
+[INFO] The original artifact has been renamed to /tmp/loanfac-m3.0-final-verify/backend-java/target/loanfac-los-backend-0.1.0-M3-FOUNDATION.jar.original
+[INFO] 
+[INFO] --- failsafe:3.5.2:integration-test (default) @ loanfac-los-backend ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running com.loanfac.los.PostgreSqlFoundationIT
+17:35:25.591 [main] INFO org.springframework.test.context.support.AnnotationConfigContextLoaderUtils -- Could not detect default configuration classes for test class [com.loanfac.los.PostgreSqlFoundationIT]: PostgreSqlFoundationIT does not declare any static, non-private, non-final, nested classes annotated with @Configuration.
+17:35:25.770 [main] INFO org.springframework.boot.test.context.SpringBootTestContextBootstrapper -- Found @SpringBootConfiguration com.loanfac.los.LoanFacLosApplication for test class com.loanfac.los.PostgreSqlFoundationIT
+
+  .   ____          _            __ _ _
+ /\\ / ___'_ __ _ _(_)_ __  __ _ \ \ \ \
+( ( )\___ | '_ | '_| | '_ \/ _` | \ \ \ \
+ \\/  ___)| |_)| | | | | || (_| |  ) ) ) )
+  '  |____| .__|_| |_|_| |_\__, | / / / /
+ =========|_|==============|___/=/_/_/_/
+
+ :: Spring Boot ::                (v3.4.3)
+
+2026-12-15T17:35:26.519Z  INFO 13710 --- [loanfac-los-backend] [           main] com.loanfac.los.PostgreSqlFoundationIT   : Starting PostgreSqlFoundationIT using Java 21.0.13.1 with PID 13710 (started by root in /tmp/loanfac-m3.0-final-verify/backend-java)
+2026-12-15T17:35:26.521Z  INFO 13710 --- [loanfac-los-backend] [           main] com.loanfac.los.PostgreSqlFoundationIT   : No active profile set, falling back to 1 default profile: "default"
+2026-12-15T17:35:29.234Z  INFO 13710 --- [loanfac-los-backend] [           main] com.zaxxer.hikari.HikariDataSource       : HikariPool-1 - Starting...
+2026-12-15T17:35:29.734Z  INFO 13710 --- [loanfac-los-backend] [           main] com.zaxxer.hikari.pool.HikariPool        : HikariPool-1 - Added connection org.postgresql.jdbc.PgConnection@6b2ef50e
+2026-12-15T17:35:29.736Z  INFO 13710 --- [loanfac-los-backend] [           main] com.zaxxer.hikari.HikariDataSource       : HikariPool-1 - Start completed.
+2026-12-15T17:35:29.770Z  INFO 13710 --- [loanfac-los-backend] [           main] org.flywaydb.core.FlywayExecutor         : Database: jdbc:postgresql://127.0.0.1:5432/loanfac_m30_fext_java (PostgreSQL 16.16)
+2026-12-15T17:35:29.829Z  INFO 13710 --- [loanfac-los-backend] [           main] o.f.c.i.s.JdbcTableSchemaHistory         : Schema history table "public"."flyway_schema_history" does not exist yet
+2026-12-15T17:35:29.833Z  INFO 13710 --- [loanfac-los-backend] [           main] o.f.core.internal.command.DbValidate     : Successfully validated 1 migration (execution time 00:00.034s)
+2026-12-15T17:35:29.857Z  INFO 13710 --- [loanfac-los-backend] [           main] o.f.c.i.s.JdbcTableSchemaHistory         : Creating Schema History table "public"."flyway_schema_history" ...
+2026-12-15T17:35:29.970Z  INFO 13710 --- [loanfac-los-backend] [           main] o.f.core.internal.command.DbMigrate      : Current version of schema "public": << Empty Schema >>
+2026-12-15T17:35:30.020Z  INFO 13710 --- [loanfac-los-backend] [           main] o.f.core.internal.command.DbMigrate      : Migrating schema "public" to version "1 - initial core and iam schema"
+2026-12-15T17:35:30.072Z  INFO 13710 --- [loanfac-los-backend] [           main] o.f.core.internal.command.DbMigrate      : Successfully applied 1 migration to schema "public", now at version v1 (execution time 00:00.033s)
+2026-12-15T17:35:30.471Z  WARN 13710 --- [loanfac-los-backend] [           main] .s.s.UserDetailsServiceAutoConfiguration : 
+
+Using generated security password: 7d5097cd-e2ef-473e-9f86-cda4c2e47958
+
+This generated password is for development use only. Your security configuration must be updated before running your application in production.
+
+2026-12-15T17:35:30.525Z  INFO 13710 --- [loanfac-los-backend] [           main] r$InitializeUserDetailsManagerConfigurer : Global AuthenticationManager configured with UserDetailsService bean with name inMemoryUserDetailsManager
+2026-12-15T17:35:31.378Z  INFO 13710 --- [loanfac-los-backend] [           main] o.s.b.a.e.web.EndpointLinksResolver      : Exposing 1 endpoint beneath base path '/actuator'
+2026-12-15T17:35:32.167Z  INFO 13710 --- [loanfac-los-backend] [           main] com.loanfac.los.PostgreSqlFoundationIT   : Started PostgreSqlFoundationIT in 6.185 seconds (process running for 7.591)
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build what is described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/root/.m2/repository/net/bytebuddy/byte-buddy-agent/1.15.11/byte-buddy-agent-1.15.11.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 10.22 s -- in com.loanfac.los.PostgreSqlFoundationIT
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] --- failsafe:3.5.2:verify (default) @ loanfac-los-backend ---
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  29.965 s
+[INFO] Finished at: 2026-12-15T17:35:35Z
+[INFO] ------------------------------------------------------------------------

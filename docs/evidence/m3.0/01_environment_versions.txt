@@ -1,0 +1,12 @@
+Timestamp: 2026-12-15T17:27:00+00:00
+OS: Linux 4.19.0-gvisor x86_64 GNU/Linux
+PostgreSQL Server: PostgreSQL 16.16 (Debian 16.16-1.pgdg12+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+PostgreSQL Client: psql (PostgreSQL) 16.16 (Debian 16.16-1.pgdg12+1)
+PostgreSQL SSL: on
+Java: openjdk version "21.0.13.1" 2026-11-17 LTS OpenJDK Runtime Environment Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS) OpenJDK 64-Bit Server VM Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS, mixed mode, sharing) 
+Maven: Apache Maven 3.9.9 (8e8579a9e76f7d015ee5ec7bfcdc97d260186937) Maven home: /opt/maven 
+Node.js: v22.24.0
+npm: 10.9.9
+Bun: 1.4.5
+OpenSSL: OpenSSL 3.0.22 25 Aug 2026 (Library: OpenSSL 3.0.22 25 Aug 2026)
+Baseline ZIP SHA-256: dc1590e51b1f620bdb90be8fabe66a8ef61229ca31ac2c81111ba721d37bbeaf  loanfac-los-m3.0-canonical-source.zip

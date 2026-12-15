@@ -1,0 +1,98 @@
+=== Flyway Schema History ===
+ installed_rank | version |         description         |               script                | success 
+----------------+---------+-----------------------------+-------------------------------------+---------
+              1 | 1       | initial core and iam schema | V1__initial_core_and_iam_schema.sql | t
+(1 row)
+
+=== Tables ===
+                 List of relations
+ Schema |         Name          | Type  |  Owner   
+--------+-----------------------+-------+----------
+ public | app_config            | table | postgres
+ public | audit_events          | table | postgres
+ public | authentication_events | table | postgres
+ public | credentials           | table | postgres
+ public | flyway_schema_history | table | postgres
+ public | password_resets       | table | postgres
+ public | sessions              | table | postgres
+ public | totp_used_steps       | table | postgres
+ public | users                 | table | postgres
+(9 rows)
+
+=== Constraints ===
+          tbl          |            conname             | contype 
+-----------------------+--------------------------------+---------
+ app_config            | app_config_pkey                | p
+ audit_events          | audit_events_pkey              | p
+ authentication_events | authentication_events_pkey     | p
+ credentials           | credentials_pkey               | p
+ credentials           | credentials_user_id_fkey       | f
+ flyway_schema_history | flyway_schema_history_pk       | p
+ password_resets       | password_resets_pkey           | p
+ password_resets       | password_resets_token_hash_key | u
+ password_resets       | password_resets_user_id_fkey   | f
+ sessions              | sessions_pkey                  | p
+ sessions              | sessions_user_id_fkey          | f
+ totp_used_steps       | totp_used_steps_pkey           | p
+ totp_used_steps       | totp_used_steps_user_id_fkey   | f
+ users                 | users_email_key                | u
+ users                 | users_pkey                     | p
+(15 rows)
+
+=== Indexes ===
+                                 List of relations
+ Schema |              Name              | Type  |  Owner   |         Table         
+--------+--------------------------------+-------+----------+-----------------------
+ public | app_config_pkey                | index | postgres | app_config
+ public | audit_events_pkey              | index | postgres | audit_events
+ public | authentication_events_pkey     | index | postgres | authentication_events
+ public | credentials_pkey               | index | postgres | credentials
+ public | flyway_schema_history_pk       | index | postgres | flyway_schema_history
+ public | flyway_schema_history_s_idx    | index | postgres | flyway_schema_history
+ public | idx_audit_events_timestamp     | index | postgres | audit_events
+ public | idx_auth_events_timestamp      | index | postgres | authentication_events
+ public | idx_password_resets_user_id    | index | postgres | password_resets
+ public | idx_sessions_expires_at        | index | postgres | sessions
+ public | idx_sessions_user_id           | index | postgres | sessions
+ public | password_resets_pkey           | index | postgres | password_resets
+ public | password_resets_token_hash_key | index | postgres | password_resets
+ public | sessions_pkey                  | index | postgres | sessions
+ public | totp_used_steps_pkey           | index | postgres | totp_used_steps
+ public | users_email_key                | index | postgres | users
+ public | users_pkey                     | index | postgres | users
+(17 rows)
+
+=== Secret Hygiene (Hashes & Ciphertext Prefixes Only) ===
+      user_id      | hash_algorithm |  pw_prefix   |    totp_prefix     
+-------------------+----------------+--------------+--------------------
+ ADM-IT-AA65D8CE-0 | argon2id       | $argon2id$v= | 
+ USR-RST-655518AC  | argon2id       | $argon2id$v= | 
+ USR-RST-A66E63B4  | argon2id       | $argon2id$v= | 
+ USR-TOTP-97058F70 | argon2id       | $argon2id$v= | enc:v1:aes256gcm:g
+ USR-TOTP-EC81E067 | argon2id       | $argon2id$v= | enc:v1:aes256gcm:y
+(5 rows)
+
+=== Backup (pg_dump -Fc) & Restore (pg_restore) into Separate Empty DB ===
+-rw-r--r-- 1 root root 19139 Dec 15 17:28 /tmp/m30_ephemeral/loanfac_it_backup.dump
+--- Source DB Row Counts ---
+          tbl          | count 
+-----------------------+-------
+ users                 |     5
+ credentials           |     5
+ sessions              |     3
+ totp_used_steps       |     2
+ password_resets       |     4
+ authentication_events |    19
+(6 rows)
+
+--- Restored DB Row Counts ---
+          tbl          | count 
+-----------------------+-------
+ users                 |     5
+ credentials           |     5
+ sessions              |     3
+ totp_used_steps       |     2
+ password_resets       |     4
+ authentication_events |    19
+(6 rows)
+
