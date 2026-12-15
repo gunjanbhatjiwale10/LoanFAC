@@ -9,7 +9,11 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit",
+    "lint:types": "tsc --noEmit",
+    "lint:eslint": "eslint .",
+    "lint": "tsc --noEmit && eslint .",
+    "format": "prettier --write \"src/**/*.{ts,tsx}\" \"server/**/*.ts\" \"server.ts\" \"scripts/**/*.ts\" \"tests/**/*.ts\"",
+    "format:check": "prettier --check \"src/**/*.{ts,tsx}\" \"server/**/*.ts\" \"server.ts\" \"scripts/**/*.ts\" \"tests/**/*.ts\"",
     "admin:recover": "tsx scripts/recover-admin.ts",
     "test": "node --import tsx --test tests/m2-security.test.ts tests/m2-regression.test.ts"
   },
@@ -28,14 +32,18 @@
     "vite": "^8.3.0"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.25.0",
+    "eslint": "^10.17.0",
+    "prettier": "^3.10.3",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "typescript-eslint": "^8.76.0"
   }
 }

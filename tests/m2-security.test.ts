@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import tls from 'node:tls';
+import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 
 import { createApp } from '../server.ts';
@@ -1497,6 +1498,292 @@ test('M2.1 Gate Closure (DEF-M2.1-004): Remote PostgreSQL connections enforce st
       }),
     PostgresTlsConfigError
   );
+});
+
+// ============================================================================
+// 15. M3.0-04: TOTP REPLAY TEST REPEATABILITY ON CLEAN & REUSED DATABASES
+// ============================================================================
+test(
+  'M3.0-04: TOTP replay protection is deterministic, isolated, and repeatable across clean and reused databases',
+  withEnv(
+    {
+      LOS_BOOTSTRAP_SECRET: VALID_BOOTSTRAP_SECRET,
+      LOS_TOTP_ENCRYPTION_KEY: VALID_TOTP_KEY_HEX,
+    },
+    async () => {
+      const msIntoWindow = Date.now() % 30_000;
+      if (msIntoWindow > 26_500) {
+        await new Promise((resolve) => setTimeout(resolve, 30_050 - msIntoWindow));
+      }
+
+      const reusedDbPath = path.join(os.tmpdir(), `loanfac-m30-reused-${crypto.randomBytes(6).toString('hex')}.sqlite`);
+      const user1Id = `USR-RPT-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      const user2Id = `USR-RPT-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      let user1Secret = '';
+      let user1Step0Code = '';
+
+      try {
+        // PASS 1 — Fresh clean database
+        const h1 = await createHarness(reusedDbPath);
+        try {
+          const boot = await bootstrapAdmin(h1);
+          const adminToken = boot.data.token as string;
+
+          const createU1 = await h1.request('/api/iam/users', {
+            method: 'POST',
+            token: adminToken,
+            body: {
+              id: user1Id,
+              name: 'Synthetic Repeatability User 1',
+              email: `${user1Id.toLowerCase()}@loanfac.local`,
+              role: 'OPERATIONS_EXECUTIVE',
+              branch: 'Mumbai West',
+              region: 'West',
+              initialPassword: STRONG_USER_PW,
+              mustChangePassword: false,
+            },
+          });
+          assert.equal(createU1.status, 201);
+
+          const u1Login = await h1.request('/api/auth/login', {
+            method: 'POST',
+            body: { identifier: user1Id, password: STRONG_USER_PW },
+          });
+          assert.equal(u1Login.status, 200);
+          const u1Enroll = await h1.request('/api/auth/mfa/enroll', {
+            method: 'POST',
+            token: u1Login.data.token,
+          });
+          assert.equal(u1Enroll.status, 200);
+          user1Secret = u1Enroll.data.secret as string;
+
+          const u1Verify = await h1.request('/api/auth/mfa/verify-enroll', {
+            method: 'POST',
+            token: u1Login.data.token,
+            body: { totpCode: generateTotpCode(user1Secret, -1) },
+          });
+          assert.equal(u1Verify.status, 200);
+
+          user1Step0Code = generateTotpCode(user1Secret, 0);
+          const u1FirstUse = await h1.request('/api/auth/login', {
+            method: 'POST',
+            body: { identifier: user1Id, password: STRONG_USER_PW, totpCode: user1Step0Code },
+          });
+          assert.equal(u1FirstUse.status, 200);
+
+          const u1Replay = await h1.request('/api/auth/login', {
+            method: 'POST',
+            body: { identifier: user1Id, password: STRONG_USER_PW, totpCode: user1Step0Code },
+          });
+          assert.equal(u1Replay.status, 401);
+        } finally {
+          await h1.close();
+        }
+
+        // PASS 2 — Exact same REUSED database after full server/DB restart
+        const h2 = await createHarness(reusedDbPath);
+        try {
+          // Replay of user1's consumed step MUST remain rejected after restart on reused DB
+          const u1PostRestartReplay = await h2.request('/api/auth/login', {
+            method: 'POST',
+            body: { identifier: user1Id, password: STRONG_USER_PW, totpCode: user1Step0Code },
+          });
+          assert.equal(u1PostRestartReplay.status, 401);
+
+          // Admin signs in on reused DB and provisions freshly isolated user2
+          const adminLogin = await h2.request('/api/auth/login', {
+            method: 'POST',
+            body: { identifier: 'ADMIN-001', password: STRONG_ADMIN_PW },
+          });
+          assert.equal(adminLogin.status, 200);
+
+          const createU2 = await h2.request('/api/iam/users', {
+            method: 'POST',
+            token: adminLogin.data.token,
+            body: {
+              id: user2Id,
+              name: 'Synthetic Repeatability User 2',
+              email: `${user2Id.toLowerCase()}@loanfac.local`,
+              role: 'SALES_EXECUTIVE',
+              branch: 'Mumbai West',
+              region: 'West',
+              initialPassword: STRONG_USER_PW,
+              mustChangePassword: false,
+            },
+          });
+          assert.equal(createU2.status, 201);
+
+          const u2Login = await h2.request('/api/auth/login', {
+            method: 'POST',
+            body: { identifier: user2Id, password: STRONG_USER_PW },
+          });
+          const u2Enroll = await h2.request('/api/auth/mfa/enroll', {
+            method: 'POST',
+            token: u2Login.data.token,
+          });
+          const user2Secret = u2Enroll.data.secret as string;
+          assert.equal(
+            (
+              await h2.request('/api/auth/mfa/verify-enroll', {
+                method: 'POST',
+                token: u2Login.data.token,
+                body: { totpCode: generateTotpCode(user2Secret, -1) },
+              })
+            ).status,
+            200
+          );
+
+          const u2Step0Code = generateTotpCode(user2Secret, 0);
+          const u2FirstUse = await h2.request('/api/auth/login', {
+            method: 'POST',
+            body: { identifier: user2Id, password: STRONG_USER_PW, totpCode: u2Step0Code },
+          });
+          assert.equal(u2FirstUse.status, 200);
+
+          const u2Replay = await h2.request('/api/auth/login', {
+            method: 'POST',
+            body: { identifier: user2Id, password: STRONG_USER_PW, totpCode: u2Step0Code },
+          });
+          assert.equal(u2Replay.status, 401);
+        } finally {
+          await h2.close();
+        }
+      } finally {
+        for (const suffix of ['', '-wal', '-shm']) {
+          if (fs.existsSync(`${reusedDbPath}${suffix}`)) fs.unlinkSync(`${reusedDbPath}${suffix}`);
+        }
+      }
+    }
+  )
+);
+
+// ============================================================================
+// 16. M3.0-05: LIVE NEGATIVE TLS HANDSHAKE VERIFICATION FOR REMOTE POSTGRESQL
+// ============================================================================
+test('M3.0-05: Remote PostgreSQL TLS config rejects untrusted, hostname-mismatched, and expired certificates in live TLS handshakes', async () => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'loanfac-tls-neg-'));
+  const runSsl = (args: string[]) => execFileSync('openssl', args, { cwd: workDir, stdio: 'pipe' });
+
+  try {
+    // Prepare a tiny local OpenSSL CA database for signing valid, mismatched, and expired certs
+    fs.writeFileSync(path.join(workDir, 'index.txt'), '');
+    fs.writeFileSync(path.join(workDir, 'serial'), '1000\n');
+    const caConf = path.join(workDir, 'ca.cnf');
+    fs.writeFileSync(
+      caConf,
+      [
+        '[ca]',
+        'default_ca = CA_default',
+        '[CA_default]',
+        `dir = ${workDir}`,
+        'database = $dir/index.txt',
+        'new_certs_dir = $dir',
+        'serial = $dir/serial',
+        'private_key = $dir/ca.key',
+        'certificate = $dir/ca.crt',
+        'default_md = sha256',
+        'unique_subject = no',
+        'policy = policy_loose',
+        'copy_extensions = copy',
+        '[policy_loose]',
+        'commonName = supplied',
+        '[req]',
+        'distinguished_name = req_dn',
+        '[req_dn]',
+      ].join('\n')
+    );
+
+    // 1. Root CA
+    runSsl([
+      'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+      '-keyout', 'ca.key', '-out', 'ca.crt', '-days', '365',
+      '-subj', '/CN=LoanFAC-Synthetic-Test-CA',
+    ]);
+
+    const issueSignedCert = (prefix: string, sanHost: string, startDate: string, endDate: string) => {
+      const extFile = path.join(workDir, `${prefix}.ext`);
+      fs.writeFileSync(
+        extFile,
+        `[req]\ndistinguished_name=dn\nreq_extensions=v3\n[dn]\nCN=${sanHost}\n[v3]\nsubjectAltName=DNS:${sanHost}\n`
+      );
+      runSsl(['req', '-newkey', 'rsa:2048', '-nodes', '-keyout', `${prefix}.key`, '-out', `${prefix}.csr`, '-subj', `/CN=${sanHost}`, '-config', extFile]);
+      runSsl([
+        'ca', '-batch', '-config', caConf,
+        '-startdate', startDate, '-enddate', endDate,
+        '-in', `${prefix}.csr`, '-out', `${prefix}.crt`,
+        '-extensions', 'v3', '-extfile', extFile,
+      ]);
+    };
+
+    // Valid cert (2025..2030), matching SAN
+    issueSignedCert('valid', 'pg-prod.loanfac.test', '250101000000Z', '300101000000Z');
+    // Hostname-mismatched cert (valid CA & dates, wrong SAN)
+    issueSignedCert('mismatch', 'wrong-host.loanfac.test', '250101000000Z', '300101000000Z');
+    // Expired cert (signed by trusted CA, matching SAN, expired in 2021)
+    issueSignedCert('expired', 'pg-prod.loanfac.test', '200101000000Z', '210101000000Z');
+    // Untrusted self-signed cert (not signed by our CA)
+    runSsl([
+      'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+      '-keyout', 'untrusted.key', '-out', 'untrusted.crt', '-days', '365',
+      '-subj', '/CN=pg-prod.loanfac.test',
+      '-addext', 'subjectAltName=DNS:pg-prod.loanfac.test',
+    ]);
+
+    const sslOptions = resolvePostgresSslConfig(
+      'postgresql://loanfac:pass@pg-prod.loanfac.test:5432/loanfac_los?sslmode=verify-full',
+      { PGSSLROOTCERT: path.join(workDir, 'ca.crt') }
+    );
+    assert.ok(sslOptions && typeof sslOptions === 'object');
+
+    const probeHandshake = async (certPrefix: string): Promise<{ ok: boolean; errorCode?: string }> => {
+      const server = tls.createServer({
+        key: fs.readFileSync(path.join(workDir, `${certPrefix}.key`)),
+        cert: fs.readFileSync(path.join(workDir, `${certPrefix}.crt`)),
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      try {
+        return await new Promise<{ ok: boolean; errorCode?: string }>((resolve) => {
+          const sock = tls.connect(
+            {
+              host: '127.0.0.1',
+              port,
+              servername: 'pg-prod.loanfac.test',
+              ...sslOptions,
+            },
+            () => {
+              const authorized = sock.authorized;
+              sock.end();
+              resolve({ ok: authorized });
+            }
+          );
+          sock.on('error', (err: NodeJS.ErrnoException) => {
+            resolve({ ok: false, errorCode: err.code || err.message });
+          });
+        });
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    };
+
+    const validRes = await probeHandshake('valid');
+    assert.equal(validRes.ok, true, 'Trusted CA-signed cert with matching SAN must succeed');
+
+    const untrustedRes = await probeHandshake('untrusted');
+    assert.equal(untrustedRes.ok, false, 'Untrusted self-signed cert must fail closed');
+    assert.ok(untrustedRes.errorCode, 'Expected TLS error code for untrusted cert');
+
+    const mismatchRes = await probeHandshake('mismatch');
+    assert.equal(mismatchRes.ok, false, 'Hostname-mismatched cert must fail closed');
+    assert.equal(mismatchRes.errorCode, 'ERR_TLS_CERT_ALTNAME_INVALID');
+
+    const expiredRes = await probeHandshake('expired');
+    assert.equal(expiredRes.ok, false, 'Expired certificate must fail closed');
+    assert.equal(expiredRes.errorCode, 'CERT_HAS_EXPIRED');
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
 });
 
 test(

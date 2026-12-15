@@ -1,0 +1,10 @@
+dist
+node_modules
+data
+backend-java
+bun.lock
+*.zip
+*.sql
+*.md
+public
+.aistudio

@@ -1,9 +1,11 @@
 # LoanFAC — Loan Origination System (LOS)
 
-**Milestone M2 — Hardened Local Zero-Cost Baseline**
+**Milestone M3.0 — Foundation Verification & M4 Readiness Checkpoint (Zero-Cost Local-First Baseline)**
 
-LoanFAC LOS is a local-first, zero-cost Loan Origination System supporting configurable multi-product lending workflows (**Loan Against Property**, **Business Loan**, and **Personal Loan**), lead sourcing, applicant/co-applicant capture, KYC/document checklists, deterministic mock external adapters, financial eligibility (FOIR/LTV/EMI), policy deviation routing, legal/technical assessment, sanction/disbursement controls, role-based access control (RBAC), tamper-evident audit logging, and hardened System Administrator identity & credential management.
+LoanFAC LOS is a local-first, zero-cost Loan Origination System undergoing controlled strangler-fig migration from the legacy Node.js/Express/TypeScript runtime (`/server.ts`) to the mandatory **Java 21 / Spring Boot 3.4 + PostgreSQL Community Edition** target backend (`/backend-java/`). Approved target product catalogue (**P2**): **Loan Against Property (LAP)**, **Business Loan**, **Personal Loan**, **Home Loan**, and **Loan for Purchase of Commercial Property** (five distinct products).
 
+> **M3.0 Checkpoint Status:** **`REJECT M3` (M3 remains OPEN; M4 implementation NOT AUTHORISED)** until host-executed live PostgreSQL validation (`M3.0-01`) and Java Maven build/tests/startup (`M3.0-02`) are independently evidenced. See `/docs/M3.0_VERIFICATION_AND_DECISION_REPORT.md` and `/docs/M3.0_API_MIGRATION_AND_DATA_OWNERSHIP_MATRIX.md`.
+>
 > **Production Boundary Notice (Gate G6):** This zero-cost local baseline is designed for development, demonstrations, and internal UAT using **synthetic data only**. It must **not** process real customer records or originate live loans until production hosting, TLS, managed database operations, off-device encrypted backups/DR, approved out-of-band reset delivery, regulated provider contracts, penetration testing, and formal Gate G6 approvals are completed.
 
 ---
@@ -90,6 +92,8 @@ Version-controlled SQL migrations in `/migrations/` execute automatically in lex
 - `/migrations/001_initial_schema.sql` — Core operational, policy, lead, application, audit, and governance tables (`UNIQUE(email)` on `users`).
 - `/migrations/002_iam_credentials_and_audit.sql` — `credentials`, `password_resets` (`UNIQUE(token_hash)`), and `authentication_events`, with `FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE`.
 - `/migrations/003_m2_sessions_and_hardening.sql` — Persistent hashed `sessions` table (with `FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE`), session indexes, and `schema_migrations`.
+- `/migrations/004_totp_replay_protection.sql` — Concurrency-safe single-use TOTP time-step replay guard (`totp_used_steps`).
+- `/backend-java/src/main/resources/db/migration/V1__initial_core_and_iam_schema.sql` — Authoritative Flyway PostgreSQL foundation migration for the Java/Spring Boot backend (see `/backend-java/README.md`).
 - Safe additive upgrades (`ALTER TABLE users ...`) run automatically when upgrading pre-existing v1.0 / M1 databases.
 
 ### Option A: Local SQLite (Zero-Config Default)
@@ -117,8 +121,11 @@ Version-controlled SQL migrations in `/migrations/` execute automatically in lex
 # Development mode (Express API + Vite middleware on port 3000)
 npm run dev
 
-# Type-check codebase
+# Type-check & ESLint check (Node/TS baseline)
 npm run lint
+
+# Prettier formatting check
+npm run format:check
 
 # Build production frontend bundle
 npm run build
@@ -200,28 +207,32 @@ LOS_RECOVERY_PASSWORD="<NewStrongPassword#2026!>" npm run admin:recover -- \
 
 ## 9. Running Automated Tests
 
-LoanFAC includes two Milestone M2 automated test suites (`tests/m2-security.test.ts` and `tests/m2-regression.test.ts`) using Node's built-in test runner (`node:test`) covering **18 test cases**:
+LoanFAC includes automated Node.js security & regression suites (`tests/m2-security.test.ts` and `tests/m2-regression.test.ts`) using Node's built-in test runner (`node:test`) covering **22 test cases**, plus the Java/Spring Boot JUnit 5 & PostgreSQL integration suite in `/backend-java/`:
 - First-admin bootstrap failure/success, constant-time verification, permanent disable, audit logging, and 8-way concurrent race protection
 - Controlled local System Administrator recovery CLI (`scripts/recover-admin.ts`)
 - Salted `scrypt` password hashing, verification, and credential non-exposure
 - AES-256-GCM TOTP at-rest encryption, AAD binding, tamper rejection, and fail-closed key handling
 - Invalid login throttling, temporary lockout, and session revocation on lockout
 - Password reset admin re-auth, `DEVELOPMENT ONLY` / `LOCAL_DEV_ONLY` tagging, account enumeration prevention, zero log leaks, expiry, and atomic single-use redemption
-- Real RFC 6238 TOTP enrollment/verification and server-side MFA policy enforcement
+- Real RFC 6238 TOTP enrollment/verification, concurrent single-use replay rejection, and deterministic clean + reused-database repeatability (`M3.0-04`)
+- Remote PostgreSQL strict TLS (`verify-full`) enforcement + live OpenSSL negative TLS handshake verification rejecting untrusted, hostname-mismatched, and expired certificates (`M3.0-05`)
 - Direct API server-side RBAC matrix across all 13 LoanFAC roles, segregation of duties, Last Active System Administrator protection, and release-build role-simulation disablement
 - Session expiry, logout, and revocation on password/MFA/role/status changes
-- Version-controlled SQL migrations (`001..003`), foreign-key & UNIQUE constraint enforcement, legacy v1.0 upgrade migration, transaction rollback, concurrent writes, restart persistence, SHA-256 backup/restore, and PostgreSQL placeholder/transaction contract checks
+- Version-controlled SQL migrations (`001..004`), foreign-key & UNIQUE constraint enforcement, legacy v1.0 upgrade migration, transaction rollback, concurrent writes, restart persistence, SHA-256 backup/restore, and PostgreSQL placeholder/transaction contract checks
 - Full 11-module LoanFAC business regression (Dashboard, Lead Management, Application Capture, Applicant/Co-applicant, Document Upload/Malware/RBAC, Credit/Deviation, Legal, Technical, Sanction, Disbursement, and MIS CSV Export)
 
 ```bash
-# Run the full local test suite (SQLite + PostgreSQL driver contract)
-npm test
+# Run the full local Node.js test suite twice consecutively (SQLite + live OpenSSL TLS)
+npm test && npm test
 
 # Also execute the live PostgreSQL integration test against a local PostgreSQL database
 TEST_POSTGRES_URL="postgres://loanfac:<password>@localhost:5432/loanfac_los_test" npm test
+
+# Run the Java/Spring Boot Checkstyle, unit, MockMvc, and live PostgreSQL integration tests (requires JDK 21, Maven 3.9+, PostgreSQL 15+)
+cd backend-java && mvn clean verify
 ```
 
-See `/docs/M2_SECURITY_AUDIT_AND_TRACEABILITY.md` for the full Architecture Map, Security Gap Report, and Requirement-to-Test Traceability Matrix.
+See `/docs/M3.0_VERIFICATION_AND_DECISION_REPORT.md`, `/docs/M3.0_API_MIGRATION_AND_DATA_OWNERSHIP_MATRIX.md`, and `/docs/M2_SECURITY_AUDIT_AND_TRACEABILITY.md` for full evidence, migration mapping, and traceability.
 
 ---
 

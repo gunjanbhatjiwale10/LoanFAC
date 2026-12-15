@@ -33,17 +33,23 @@ public class SecurityConfig {
                 .authenticationEntryPoint((req, res, authException) -> {
                     res.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
                     res.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
-                    res.getWriter().write("{\"title\":\"Unauthorized\",\"status\":401,\"detail\":\"Authentication required.\",\"error\":\"Authentication required.\"}");
+                    res.getWriter().write(
+                        "{\"title\":\"Unauthorized\",\"status\":401,"
+                            + "\"detail\":\"Authentication required.\",\"error\":\"Authentication required.\"}"
+                    );
                 })
                 .accessDeniedHandler((req, res, accessDeniedException) -> {
                     res.setStatus(HttpServletResponse.SC_FORBIDDEN);
                     res.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
-                    res.getWriter().write("{\"title\":\"Forbidden\",\"status\":403,\"detail\":\"Access denied for your role.\",\"error\":\"Access denied for your role.\"}");
+                    res.getWriter().write(
+                        "{\"title\":\"Forbidden\",\"status\":403,"
+                            + "\"detail\":\"Access denied for your role.\",\"error\":\"Access denied for your role.\"}"
+                    );
                 })
             )
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(HttpMethod.GET, "/api/health", "/api/ready", "/api/auth/config", "/actuator/health").permitAll()
-                .requestMatchers(HttpMethod.POST, "/api/iam/bootstrap", "/api/auth/login").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/iam/bootstrap", "/api/auth/login", "/api/auth/complete-password-reset").permitAll()
                 .requestMatchers("/api/iam/**").hasAnyRole("SYSTEM_ADMIN", "AUDITOR")
                 .anyRequest().authenticated()
             )

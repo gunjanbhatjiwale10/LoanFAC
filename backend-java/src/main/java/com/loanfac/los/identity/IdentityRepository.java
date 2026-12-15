@@ -3,13 +3,15 @@ package com.loanfac.los.identity;
 import com.loanfac.los.security.AuthenticatedPrincipal;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 /**
- * Parameterized PostgreSQL repository for LoanFAC IAM, hashed sessions, TOTP replay steps, and append-only audit logs.
+ * Parameterized PostgreSQL repository for LoanFAC IAM, hashed sessions,
+ * password resets, TOTP replay steps, and append-only audit logs.
  */
 @Repository
 public class IdentityRepository {
@@ -80,19 +82,35 @@ public class IdentityRepository {
         String passwordHash,
         Instant now
     ) {
+        insertUser(id, name, email, "SYSTEM_ADMIN", branch, region, passwordHash, false, now);
+    }
+
+    public void insertUser(
+        String id,
+        String name,
+        String email,
+        String role,
+        String branch,
+        String region,
+        String passwordHash,
+        boolean mustChangePassword,
+        Instant now
+    ) {
         jdbc.update(
             """
             INSERT INTO users (
               id, name, email, role, branch, region, products_json, status,
               mfa_enabled, mfa_enrolled, must_change_password, failed_login_count,
               is_synthetic, created_at, updated_at, approval_limit_lakhs
-            ) VALUES (?, ?, ?, 'SYSTEM_ADMIN', ?, ?, '[]', 'ACTIVE', FALSE, FALSE, FALSE, 0, FALSE, ?, ?, 0)
+            ) VALUES (?, ?, ?, ?, ?, ?, '[]', 'ACTIVE', FALSE, FALSE, ?, 0, FALSE, ?, ?, 0)
             """,
             id,
             name,
             email,
+            role,
             branch,
             region,
+            mustChangePassword,
             Timestamp.from(now),
             Timestamp.from(now)
         );
@@ -105,6 +123,168 @@ public class IdentityRepository {
             id,
             passwordHash,
             Timestamp.from(now)
+        );
+    }
+
+    public List<UserRecord> findAllUsers() {
+        return jdbc.query(
+            """
+            SELECT id, name, email, role, branch, region, status, mfa_enrolled,
+                   must_change_password, failed_login_count, locked_until
+            FROM users
+            ORDER BY created_at ASC
+            """,
+            (rs, rowNum) -> {
+                Timestamp lockedTs = rs.getTimestamp("locked_until");
+                return new UserRecord(
+                    rs.getString("id"),
+                    rs.getString("name"),
+                    rs.getString("email"),
+                    rs.getString("role"),
+                    rs.getString("branch"),
+                    rs.getString("region"),
+                    rs.getString("status"),
+                    rs.getBoolean("mfa_enrolled"),
+                    rs.getBoolean("must_change_password"),
+                    rs.getInt("failed_login_count"),
+                    lockedTs == null ? null : lockedTs.toInstant()
+                );
+            }
+        );
+    }
+
+    public Optional<UserRecord> findUserById(String userId) {
+        return jdbc.query(
+            """
+            SELECT id, name, email, role, branch, region, status, mfa_enrolled,
+                   must_change_password, failed_login_count, locked_until
+            FROM users
+            WHERE id = ?
+            LIMIT 1
+            """,
+            (rs, rowNum) -> {
+                Timestamp lockedTs = rs.getTimestamp("locked_until");
+                return new UserRecord(
+                    rs.getString("id"),
+                    rs.getString("name"),
+                    rs.getString("email"),
+                    rs.getString("role"),
+                    rs.getString("branch"),
+                    rs.getString("region"),
+                    rs.getString("status"),
+                    rs.getBoolean("mfa_enrolled"),
+                    rs.getBoolean("must_change_password"),
+                    rs.getInt("failed_login_count"),
+                    lockedTs == null ? null : lockedTs.toInstant()
+                );
+            },
+            userId
+        ).stream().findFirst();
+    }
+
+    public int countActiveSystemAdmins() {
+        Integer count = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM users WHERE role = 'SYSTEM_ADMIN' AND status = 'ACTIVE'",
+            Integer.class
+        );
+        return count == null ? 0 : count;
+    }
+
+    public void updateUserStatusAndRole(String userId, String status, String role, Instant now) {
+        jdbc.update(
+            "UPDATE users SET status = ?, role = ?, updated_at = ? WHERE id = ?",
+            status,
+            role,
+            Timestamp.from(now),
+            userId
+        );
+    }
+
+    public void saveEncryptedTotpSecret(String userId, String encryptedSecret, boolean enrolled, Instant now) {
+        jdbc.update(
+            "UPDATE credentials SET totp_secret = ?, totp_enrolled = ?, changed_at = ? WHERE user_id = ?",
+            encryptedSecret,
+            enrolled,
+            Timestamp.from(now),
+            userId
+        );
+        jdbc.update(
+            "UPDATE users SET mfa_enabled = ?, mfa_enrolled = ?, updated_at = ? WHERE id = ?",
+            enrolled,
+            enrolled,
+            Timestamp.from(now),
+            userId
+        );
+    }
+
+    public void invalidateActivePasswordResets(String userId, Instant now) {
+        jdbc.update(
+            "UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
+            Timestamp.from(now),
+            userId
+        );
+    }
+
+    public void insertPasswordReset(
+        String resetId,
+        String userId,
+        String tokenHash,
+        String initiatedById,
+        String initiatedByName,
+        Instant expiresAt,
+        Instant now
+    ) {
+        jdbc.update(
+            """
+            INSERT INTO password_resets (
+              id, user_id, token_hash, initiated_by_id, initiated_by_name, expires_at, used_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
+            """,
+            resetId,
+            userId,
+            tokenHash,
+            initiatedById,
+            initiatedByName,
+            Timestamp.from(expiresAt),
+            Timestamp.from(now)
+        );
+    }
+
+    /**
+     * Atomically marks an unused, unexpired password-reset token as consumed and returns its owning userId.
+     * Guarantees single-use enforcement under concurrent reset-completion attempts.
+     */
+    public Optional<String> consumePasswordResetTokenAtomic(String tokenHash, Instant now) {
+        return jdbc.query(
+            """
+            UPDATE password_resets
+            SET used_at = ?
+            WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?
+            RETURNING user_id
+            """,
+            (rs, rowNum) -> rs.getString("user_id"),
+            Timestamp.from(now),
+            tokenHash,
+            Timestamp.from(now)
+        ).stream().findFirst();
+    }
+
+    public void updatePasswordHashAndUnlock(String userId, String passwordHash, boolean mustChangePassword, Instant now) {
+        jdbc.update(
+            "UPDATE credentials SET password_hash = ?, hash_algorithm = 'argon2id', changed_at = ? WHERE user_id = ?",
+            passwordHash,
+            Timestamp.from(now),
+            userId
+        );
+        jdbc.update(
+            """
+            UPDATE users
+            SET must_change_password = ?, failed_login_count = 0, locked_until = NULL, updated_at = ?
+            WHERE id = ?
+            """,
+            mustChangePassword,
+            Timestamp.from(now),
+            userId
         );
     }
 
