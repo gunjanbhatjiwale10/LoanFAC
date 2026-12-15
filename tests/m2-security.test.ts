@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import tls from 'node:tls';
 import { DatabaseSync } from 'node:sqlite';
 
 import { createApp } from '../server.ts';
@@ -12,6 +13,8 @@ import {
   createLoanFacDatabase,
   db as defaultDb,
   LoanFacDatabase,
+  PostgresTlsConfigError,
+  resolvePostgresSslConfig,
   toPostgresPlaceholders,
   type SqlDriver,
   type SqlExecutor,
@@ -667,10 +670,11 @@ test(
         assert.equal(badVerify.status, 401);
 
         // Valid RFC 6238 code succeeds and rotates session token
+        const enrollCode = generateTotpCode(adminSecret, 0);
         const okVerify = await h.request('/api/auth/mfa/verify-enroll', {
           method: 'POST',
           token: adminToken,
-          body: { totpCode: generateTotpCode(adminSecret) },
+          body: { totpCode: enrollCode },
         });
         assert.equal(okVerify.status, 200);
         assert.ok(okVerify.data.token);
@@ -688,12 +692,25 @@ test(
         assert.equal(loginNoCode.status, 401);
         assert.equal(loginNoCode.data.mfaRequired, true);
 
+        // Replaying the exact enrollment step must be rejected (DEF-M2.1-003)
+        const loginReplayedCode = await h.request('/api/auth/login', {
+          method: 'POST',
+          body: {
+            identifier: 'ADMIN-001',
+            password: STRONG_ADMIN_PW,
+            totpCode: enrollCode,
+          },
+        });
+        assert.equal(loginReplayedCode.status, 401);
+        assert.equal(loginReplayedCode.data.mfaRequired, true);
+
+        // Next valid time-step succeeds
         const loginValidCode = await h.request('/api/auth/login', {
           method: 'POST',
           body: {
             identifier: 'ADMIN-001',
             password: STRONG_ADMIN_PW,
-            totpCode: generateTotpCode(adminSecret),
+            totpCode: generateTotpCode(adminSecret, 1),
           },
         });
         assert.equal(loginValidCode.status, 200);
@@ -1309,6 +1326,179 @@ test('Workstream 5: PostgreSQL SQL placeholder translation & transaction contrac
   ]);
 });
 
+// ============================================================================
+// 13. M2.1 GATE CLOSURE: CONCURRENCY-SAFE TOTP TIME-STEP REPLAY PROTECTION
+// ============================================================================
+test(
+  'M2.1 Gate Closure (DEF-M2.1-003): Single-use TOTP time-step acceptance and concurrent replay rejection without secret leakage',
+  withEnv(
+    {
+      LOS_BOOTSTRAP_SECRET: VALID_BOOTSTRAP_SECRET,
+      LOS_TOTP_ENCRYPTION_KEY: VALID_TOTP_KEY_HEX,
+    },
+    async () => {
+      // Avoid straddling a 30-second UTC window boundary mid-test
+      const msIntoWindow = Date.now() % 30_000;
+      if (msIntoWindow > 27_500) {
+        await new Promise((resolve) => setTimeout(resolve, 30_050 - msIntoWindow));
+      }
+
+      const h = await createHarness();
+      const capturedLogs: string[] = [];
+      const origLog = console.log;
+      const origWarn = console.warn;
+      const origError = console.error;
+      console.log = (...args: unknown[]) => capturedLogs.push(args.map(String).join(' '));
+      console.warn = (...args: unknown[]) => capturedLogs.push(args.map(String).join(' '));
+      console.error = (...args: unknown[]) => capturedLogs.push(args.map(String).join(' '));
+
+      try {
+        const boot = await bootstrapAdmin(h);
+        const adminToken = boot.data.token as string;
+
+        const enrollRes = await h.request('/api/auth/mfa/enroll', { method: 'POST', token: adminToken });
+        assert.equal(enrollRes.status, 200);
+        const secret = enrollRes.data.secret as string;
+
+        // Enroll using time-step -1
+        const stepMinus1Code = generateTotpCode(secret, -1);
+        const verifyRes = await h.request('/api/auth/mfa/verify-enroll', {
+          method: 'POST',
+          token: adminToken,
+          body: { totpCode: stepMinus1Code },
+        });
+        assert.equal(verifyRes.status, 200);
+
+        // Fire 8 concurrent sign-in requests with the exact same valid time-step 0 code
+        const step0Code = generateTotpCode(secret, 0);
+        const concurrentAttempts = await Promise.all(
+          Array.from({ length: 8 }, () =>
+            h.request('/api/auth/login', {
+              method: 'POST',
+              body: {
+                identifier: 'ADMIN-001',
+                password: STRONG_ADMIN_PW,
+                totpCode: step0Code,
+              },
+            })
+          )
+        );
+        const successes = concurrentAttempts.filter((r) => r.status === 200);
+        const rejected = concurrentAttempts.filter((r) => r.status === 401);
+        assert.equal(successes.length, 1, 'Exactly one concurrent attempt may consume a valid TOTP time step');
+        assert.equal(rejected.length, 7, 'All 7 concurrent replay attempts must be rejected with 401');
+
+        // Sequential replay of step 0 and older step -1 must also fail
+        const sequentialReplay0 = await h.request('/api/auth/login', {
+          method: 'POST',
+          body: { identifier: 'ADMIN-001', password: STRONG_ADMIN_PW, totpCode: step0Code },
+        });
+        assert.equal(sequentialReplay0.status, 401);
+
+        const olderStepReplay = await h.request('/api/auth/login', {
+          method: 'POST',
+          body: { identifier: 'ADMIN-001', password: STRONG_ADMIN_PW, totpCode: stepMinus1Code },
+        });
+        assert.equal(olderStepReplay.status, 401);
+
+        // Advancing to strictly newer time-step +1 succeeds exactly once
+        const stepPlus1Code = generateTotpCode(secret, 1);
+        const nextStepLogin = await h.request('/api/auth/login', {
+          method: 'POST',
+          body: { identifier: 'ADMIN-001', password: STRONG_ADMIN_PW, totpCode: stepPlus1Code },
+        });
+        assert.equal(nextStepLogin.status, 200);
+
+        // Replaying step +1 fails
+        const replayPlus1 = await h.request('/api/auth/login', {
+          method: 'POST',
+          body: { identifier: 'ADMIN-001', password: STRONG_ADMIN_PW, totpCode: stepPlus1Code },
+        });
+        assert.equal(replayPlus1.status, 401);
+
+        // Verify MFA_REPLAY_BLOCKED audit events were recorded and zero codes/secrets leaked to audit or logs
+        const authEvents = await h.db.getAuthEvents(100);
+        const replayEvents = authEvents.filter((e) => e.eventType === 'MFA_REPLAY_BLOCKED');
+        assert.ok(replayEvents.length >= 9, `Expected >= 9 MFA_REPLAY_BLOCKED events, got ${replayEvents.length}`);
+
+        const serializedAudit = JSON.stringify(authEvents);
+        const serializedLogs = capturedLogs.join('\n');
+        for (const sensitive of [secret, stepMinus1Code, step0Code, stepPlus1Code]) {
+          assert.ok(!serializedAudit.includes(sensitive), 'Audit events must never leak TOTP secrets or codes');
+          assert.ok(!serializedLogs.includes(sensitive), 'Application logs must never leak TOTP secrets or codes');
+        }
+      } finally {
+        console.log = origLog;
+        console.warn = origWarn;
+        console.error = origError;
+        await h.close();
+      }
+    }
+  )
+);
+
+// ============================================================================
+// 14. M2.1 GATE CLOSURE: REMOTE POSTGRESQL TLS CERT & HOSTNAME VERIFICATION
+// ============================================================================
+test('M2.1 Gate Closure (DEF-M2.1-004): Remote PostgreSQL connections enforce strict TLS certificate & hostname verification', () => {
+  // Local loopback allows unencrypted local PostgreSQL Community Edition by default
+  assert.equal(resolvePostgresSslConfig('postgresql://loanfac:pass@localhost:5432/loanfac_los', {}), undefined);
+  assert.equal(resolvePostgresSslConfig('postgres://loanfac:pass@127.0.0.1:5432/loanfac_los', {}), undefined);
+  assert.equal(resolvePostgresSslConfig('postgres://loanfac:pass@[::1]:5432/loanfac_los', {}), undefined);
+
+  // Remote host MUST enforce rejectUnauthorized: true, TLSv1.2+, and hostname verification
+  const remoteSsl = resolvePostgresSslConfig('postgresql://loanfac:pass@pg-prod.internal.example:5432/loanfac_los', {});
+  assert.ok(remoteSsl && typeof remoteSsl === 'object');
+  assert.equal(remoteSsl.rejectUnauthorized, true);
+  assert.equal(remoteSsl.minVersion, 'TLSv1.2');
+  assert.equal(remoteSsl.checkServerIdentity, tls.checkServerIdentity);
+
+  // Insecure sslmode values on remote hosts MUST fail closed
+  for (const insecureMode of ['disable', 'allow', 'prefer', 'no-verify']) {
+    assert.throws(
+      () =>
+        resolvePostgresSslConfig(
+          `postgresql://loanfac:pass@pg-prod.internal.example:5432/loanfac_los?sslmode=${insecureMode}`,
+          {}
+        ),
+      PostgresTlsConfigError
+    );
+  }
+  assert.throws(
+    () =>
+      resolvePostgresSslConfig('postgresql://loanfac:pass@pg-prod.internal.example:5432/loanfac_los', {
+        PGSSLMODE: 'disable',
+      }),
+    PostgresTlsConfigError
+  );
+
+  // Custom CA certificate via PGSSLROOTCERT loads PEM and preserves strict verification
+  const tmpCaPath = path.join(os.tmpdir(), `loanfac-test-ca-${crypto.randomBytes(4).toString('hex')}.pem`);
+  const syntheticCaPem = '-----BEGIN CERTIFICATE-----\nSYNTHETIC_CA_TEST_DATA\n-----END CERTIFICATE-----\n';
+  fs.writeFileSync(tmpCaPath, syntheticCaPem, 'utf8');
+  try {
+    const customCaSsl = resolvePostgresSslConfig(
+      'postgresql://loanfac:pass@pg-prod.internal.example:5432/loanfac_los?sslmode=verify-full',
+      { PGSSLROOTCERT: tmpCaPath }
+    );
+    assert.ok(customCaSsl && typeof customCaSsl === 'object');
+    assert.equal(customCaSsl.rejectUnauthorized, true);
+    assert.equal(customCaSsl.ca, syntheticCaPem);
+    assert.equal(customCaSsl.checkServerIdentity, tls.checkServerIdentity);
+  } finally {
+    if (fs.existsSync(tmpCaPath)) fs.unlinkSync(tmpCaPath);
+  }
+
+  // Missing custom CA file fails closed
+  assert.throws(
+    () =>
+      resolvePostgresSslConfig('postgresql://loanfac:pass@pg-prod.internal.example:5432/loanfac_los', {
+        PGSSLROOTCERT: '/tmp/non-existent-loanfac-ca.pem',
+      }),
+    PostgresTlsConfigError
+  );
+});
+
 test(
   'Workstream 5 (Live PostgreSQL): Schema creation, bootstrap, persistence, and backup/restore against TEST_POSTGRES_URL',
   { skip: !process.env.TEST_POSTGRES_URL ? 'Live PostgreSQL daemon not available (set TEST_POSTGRES_URL to execute)' : false },
@@ -1320,6 +1510,7 @@ test(
       assert.equal(db.getEngineKind(), 'postgres');
       const migrations = await db.getSchemaMigrations();
       assert.ok(migrations.some((m) => m.id === '2026-12-m2-hardening'));
+      assert.ok(migrations.some((m) => m.id === '2026-12-m2.1-totp-replay-protection'));
       const snapshot = await db.exportLogicalBackup();
       assert.equal(snapshot.dbEngine, 'postgres');
       assert.equal(snapshot.secretsExcluded, true);

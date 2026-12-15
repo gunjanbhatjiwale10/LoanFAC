@@ -1,0 +1,44 @@
+server:
+  port: ${JAVA_BACKEND_PORT:8080}
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-binding-errors: never
+
+spring:
+  application:
+    name: loanfac-los-backend
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://127.0.0.1:5432/loanfac_los}
+    username: ${SPRING_DATASOURCE_USERNAME:postgres}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 10
+      connection-timeout: 5000
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: false
+    validate-on-migrate: true
+  mvc:
+    problemdetails:
+      enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+
+los:
+  security:
+    bootstrap-secret: ${LOS_BOOTSTRAP_SECRET:}
+    totp-encryption-key: ${LOS_TOTP_ENCRYPTION_KEY:}
+    release-build: ${LOS_RELEASE_BUILD:true}
+    session-duration-minutes: ${LOS_SESSION_DURATION_MINUTES:480}
+    max-failed-login-attempts: ${LOS_MAX_FAILED_LOGIN_ATTEMPTS:5}
+    lockout-duration-minutes: ${LOS_LOCKOUT_DURATION_MINUTES:15}

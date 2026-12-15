@@ -25,7 +25,7 @@ import {
   validateBootstrapSecretConfig,
   verifyPassword,
 } from './server/crypto.ts';
-import { buildOtpAuthUri, generateTotpSecret, verifyTotpCode } from './server/totp.ts';
+import { buildOtpAuthUri, generateTotpSecret, verifyTotpCodeWithStep } from './server/totp.ts';
 import {
   calculateCompleteness,
   calculateEMI,
@@ -844,7 +844,8 @@ export function createApp(database: LoanFacDatabase = defaultDb): express.Expres
           return;
         }
 
-        if (!verifyTotpCode(decryptedTotpSecret, totpCode)) {
+        const totpResult = verifyTotpCodeWithStep(decryptedTotpSecret, totpCode);
+        if (!totpResult.valid || totpResult.matchedStep === null) {
           await db.addAuthEvent({
             eventType: 'MFA_FAILED',
             outcome: 'FAILURE',
@@ -858,6 +859,25 @@ export function createApp(database: LoanFacDatabase = defaultDb): express.Expres
           });
           res.status(401).json({
             error: 'Invalid or expired 6-digit authenticator code.',
+            mfaRequired: true,
+          });
+          return;
+        }
+        const claimed = await db.consumeTotpTimeStepAtomic(user.id, totpResult.matchedStep);
+        if (!claimed) {
+          await db.addAuthEvent({
+            eventType: 'MFA_REPLAY_BLOCKED',
+            outcome: 'BLOCKED',
+            actorId: user.id,
+            actorName: user.name,
+            actorRole: user.role,
+            targetUserId: user.id,
+            targetIdentifier: user.email,
+            sourceIp: ip,
+            summary: 'Blocked replayed RFC 6238 TOTP time-step during sign-in.',
+          });
+          res.status(401).json({
+            error: 'This 6-digit authenticator code has already been used. Wait for the next 30-second code and try again.',
             mfaRequired: true,
           });
           return;
@@ -1195,7 +1215,8 @@ export function createApp(database: LoanFacDatabase = defaultDb): express.Expres
         return;
       }
 
-      if (!verifyTotpCode(decryptedSecret, totpCode)) {
+      const totpResult = verifyTotpCodeWithStep(decryptedSecret, totpCode);
+      if (!totpResult.valid || totpResult.matchedStep === null) {
         await db.addAuthEvent({
           eventType: 'MFA_FAILED',
           outcome: 'FAILURE',
@@ -1208,6 +1229,25 @@ export function createApp(database: LoanFacDatabase = defaultDb): express.Expres
           summary: 'TOTP enrollment confirmation rejected due to invalid 6-digit authenticator code.',
         });
         res.status(401).json({ error: 'Invalid 6-digit authenticator code. Verify your device clock and try again.' });
+        return;
+      }
+
+      const claimed = await db.consumeTotpTimeStepAtomic(user.id, totpResult.matchedStep);
+      if (!claimed) {
+        await db.addAuthEvent({
+          eventType: 'MFA_REPLAY_BLOCKED',
+          outcome: 'BLOCKED',
+          actorId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          targetUserId: user.id,
+          targetIdentifier: user.email,
+          sourceIp: ip,
+          summary: 'Blocked replayed RFC 6238 TOTP time-step during MFA enrollment confirmation.',
+        });
+        res.status(401).json({
+          error: 'This 6-digit authenticator code has already been used. Wait for the next 30-second code and try again.',
+        });
         return;
       }
 

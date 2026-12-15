@@ -73,20 +73,37 @@ export function generateTotpCode(secret: string, timeStepOffset = 0, nowMs = Dat
   return String(binary % 1_000_000).padStart(6, '0');
 }
 
+export interface TotpVerificationResult {
+  valid: boolean;
+  matchedStep: number | null;
+}
+
 /**
  * Verifies a 6-digit TOTP token against the enrolled secret using timing-safe comparison
- * across a +/- 1 window (30 seconds clock skew tolerance).
+ * across a +/- 1 window (30 seconds clock skew tolerance) and returns the matched 30s time step
+ * so callers can atomically enforce single-use replay protection.
  */
-export function verifyTotpCode(secret: string, token: string, nowMs = Date.now()): boolean {
+export function verifyTotpCodeWithStep(secret: string, token: string, nowMs = Date.now()): TotpVerificationResult {
   const cleaned = token.replace(/\s+/g, '');
-  if (!/^\d{6}$/.test(cleaned)) return false;
+  if (!/^\d{6}$/.test(cleaned)) {
+    return { valid: false, matchedStep: null };
+  }
+  const baseStep = Math.floor(nowMs / 1000 / 30);
   const candidateBuf = Buffer.from(cleaned, 'utf8');
   for (const offset of [-1, 0, 1]) {
     const expected = generateTotpCode(secret, offset, nowMs);
     const expectedBuf = Buffer.from(expected, 'utf8');
     if (candidateBuf.length === expectedBuf.length && crypto.timingSafeEqual(candidateBuf, expectedBuf)) {
-      return true;
+      return { valid: true, matchedStep: baseStep + offset };
     }
   }
-  return false;
+  return { valid: false, matchedStep: null };
+}
+
+/**
+ * Verifies a 6-digit TOTP token against the enrolled secret using timing-safe comparison
+ * across a +/- 1 window (30 seconds clock skew tolerance).
+ */
+export function verifyTotpCode(secret: string, token: string, nowMs = Date.now()): boolean {
+  return verifyTotpCodeWithStep(secret, token, nowMs).valid;
 }

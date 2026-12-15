@@ -213,6 +213,7 @@ export type AuthEventType =
   | 'MFA_ENROLLED'
   | 'MFA_VERIFIED'
   | 'MFA_FAILED'
+  | 'MFA_REPLAY_BLOCKED'
   | 'MFA_DECRYPT_FAILED'
   | 'MFA_DISABLED'
   | 'PASSWORD_CHANGED'

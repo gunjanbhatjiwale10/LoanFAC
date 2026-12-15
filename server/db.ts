@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import tls from 'tls';
 import { fileURLToPath } from 'url';
 import { DatabaseSync } from 'node:sqlite';
 import { Pool } from 'pg';
@@ -110,6 +111,13 @@ export class LastSystemAdminError extends Error {
   ) {
     super(message);
     this.name = 'LastSystemAdminError';
+  }
+}
+
+export class PostgresTlsConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PostgresTlsConfigError';
   }
 }
 
@@ -240,13 +248,77 @@ export function resolveSqlitePath(databaseUrl?: string): string {
   return path.isAbsolute(stripped) ? stripped : path.resolve(process.cwd(), stripped);
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
+}
+
+/**
+ * M2.1 Gate Closure (DEF-M2.1-004):
+ * Enforces TLS certificate and hostname verification for all remote (non-loopback) PostgreSQL connections.
+ * Never sets rejectUnauthorized: false for remote deployments; fails closed if insecure sslmode is requested
+ * or if a configured custom CA file cannot be read.
+ */
+export function resolvePostgresSslConfig(
+  databaseUrl: string,
+  env: NodeJS.ProcessEnv = process.env
+): tls.ConnectionOptions | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(databaseUrl);
+  } catch {
+    throw new PostgresTlsConfigError('Invalid PostgreSQL DATABASE_URL format.');
+  }
+
+  const loopback = isLoopbackHost(parsed.hostname);
+  const rawSslMode = (parsed.searchParams.get('sslmode') || env.PGSSLMODE || '').trim().toLowerCase();
+
+  const buildVerifiedTlsOptions = (): tls.ConnectionOptions => {
+    const caPath = (env.PGSSLROOTCERT || env.LOS_PG_CA_CERT_PATH || '').trim();
+    let ca: string | undefined;
+    if (caPath) {
+      if (!fs.existsSync(caPath)) {
+        throw new PostgresTlsConfigError(
+          `Configured PostgreSQL CA certificate file not found at "${caPath}". Refusing unverified TLS connection.`
+        );
+      }
+      ca = fs.readFileSync(caPath, 'utf8');
+    }
+    return {
+      rejectUnauthorized: true,
+      minVersion: 'TLSv1.2',
+      checkServerIdentity: tls.checkServerIdentity,
+      ...(ca ? { ca } : {}),
+    };
+  };
+
+  if (loopback) {
+    if (!rawSslMode || rawSslMode === 'disable' || rawSslMode === 'allow' || rawSslMode === 'prefer') {
+      return undefined;
+    }
+    if (rawSslMode === 'no-verify') {
+      throw new PostgresTlsConfigError('Refusing insecure PostgreSQL sslmode=no-verify.');
+    }
+    return buildVerifiedTlsOptions();
+  }
+
+  // Remote PostgreSQL host: TLS certificate & hostname verification is mandatory.
+  if (rawSslMode === 'disable' || rawSslMode === 'allow' || rawSslMode === 'prefer' || rawSslMode === 'no-verify') {
+    throw new PostgresTlsConfigError(
+      `Remote PostgreSQL host "${parsed.hostname}" requires verified TLS (certificate and hostname verification). Refusing insecure sslmode="${rawSslMode}".`
+    );
+  }
+
+  return buildVerifiedTlsOptions();
+}
+
 export function createSqlDriver(databaseUrlOverride?: string): SqlDriver {
   const databaseUrl = (databaseUrlOverride ?? process.env.DATABASE_URL)?.trim();
   if (databaseUrl && /^postgres(ql)?:\/\//i.test(databaseUrl)) {
-    const useSsl = !/localhost|127\.0\.0\.1/i.test(databaseUrl);
+    const sslConfig = resolvePostgresSslConfig(databaseUrl);
     const pool = new Pool({
       connectionString: databaseUrl,
-      ssl: useSsl ? { rejectUnauthorized: false } : undefined,
+      ssl: sslConfig,
       max: 10,
     });
     return {
@@ -2476,6 +2548,8 @@ export class LoanFacDatabase {
         'IAM credentials, single-use password resets, and auth audit tables with foreign-key constraints',
       '003_m2_sessions_and_hardening.sql':
         'Milestone M2 persistent hashed sessions table, indexes, and migration registry',
+      '004_totp_replay_protection.sql':
+        'Milestone M2.1 concurrency-safe single-use TOTP time-step replay protection table',
     };
     const recordedMigrations: Array<{ id: string; description: string }> = [
       ...migrationFiles.map((fileName) => ({
@@ -2484,6 +2558,7 @@ export class LoanFacDatabase {
       })),
       { id: '2026-12-m1-iam-baseline', description: 'Zero-cost IAM baseline tables and additive user columns' },
       { id: '2026-12-m2-hardening', description: 'SQL-backed hashed sessions, atomic bootstrap/reset, encrypted TOTP storage' },
+      { id: '2026-12-m2.1-totp-replay-protection', description: 'Atomic single-use RFC 6238 TOTP time-step replay guard' },
     ];
     for (const mig of recordedMigrations) {
       await this.driver.run(
@@ -2780,14 +2855,52 @@ export class LoanFacDatabase {
 
   public async updateTotp(userId: string, totpSecret: string | null, totpEnrolled: boolean): Promise<void> {
     await this.ensureReady();
-    await this.driver.run(
-      `UPDATE credentials SET totp_secret = ?, totp_enrolled = ?, changed_at = ? WHERE user_id = ?`,
-      [totpSecret, totpEnrolled ? 1 : 0, new Date().toISOString(), userId]
-    );
-    await this.driver.run(
-      `UPDATE users SET mfa_enrolled = ?, mfa_enabled = ?, updated_at = ? WHERE id = ?`,
-      [totpEnrolled ? 1 : 0, totpEnrolled ? 1 : 0, new Date().toISOString(), userId]
-    );
+    const nowIso = new Date().toISOString();
+    await this.driver.transaction(async (tx) => {
+      await tx.run(
+        `UPDATE credentials SET totp_secret = ?, totp_enrolled = ?, changed_at = ? WHERE user_id = ?`,
+        [totpSecret, totpEnrolled ? 1 : 0, nowIso, userId]
+      );
+      await tx.run(
+        `UPDATE users SET mfa_enrolled = ?, mfa_enabled = ?, updated_at = ? WHERE id = ?`,
+        [totpEnrolled ? 1 : 0, totpEnrolled ? 1 : 0, nowIso, userId]
+      );
+      if (!totpEnrolled) {
+        // Clear prior time-step replay state when starting fresh enrollment or disabling MFA
+        await tx.run('DELETE FROM totp_used_steps WHERE user_id = ?', [userId]);
+      }
+    });
+  }
+
+  /**
+   * M2.1 Gate Closure (DEF-M2.1-003):
+   * Atomically claims a verified RFC 6238 TOTP 30-second time step for a user.
+   * Rejects same-step and older-step replays across both sequential and concurrent requests.
+   */
+  public async consumeTotpTimeStepAtomic(userId: string, timeStep: number): Promise<boolean> {
+    await this.ensureReady();
+    const nowIso = new Date().toISOString();
+    return this.driver.transaction(async (tx) => {
+      const row = await tx.get<{ max_step: number | string | null }>(
+        'SELECT MAX(time_step) AS max_step FROM totp_used_steps WHERE user_id = ?',
+        [userId]
+      );
+      if (row && row.max_step !== null && row.max_step !== undefined) {
+        const maxStep = Number(row.max_step);
+        if (Number.isFinite(maxStep) && timeStep <= maxStep) {
+          return false;
+        }
+      }
+      const insertRes = await tx.run(
+        `INSERT INTO totp_used_steps (user_id, time_step, used_at) VALUES (?, ?, ?) ON CONFLICT(user_id, time_step) DO NOTHING`,
+        [userId, timeStep, nowIso]
+      );
+      if (insertRes.changes !== 1) {
+        return false;
+      }
+      await tx.run('DELETE FROM totp_used_steps WHERE user_id = ? AND time_step < ?', [userId, timeStep - 5]);
+      return true;
+    });
   }
 
   // ---------------- PASSWORD RESETS (SINGLE-USE, EXPIRING) ----------------
@@ -3256,6 +3369,10 @@ export class LoanFacDatabase {
           nowIso,
         ]
       );
+
+      if (params.resetMfa) {
+        await tx.run('DELETE FROM totp_used_steps WHERE user_id = ?', [user.id]);
+      }
 
       await tx.run(
         `UPDATE users SET

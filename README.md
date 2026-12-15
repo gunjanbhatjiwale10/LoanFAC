@@ -21,8 +21,13 @@ All required components are free, open-source, and run locally on existing hardw
 
 ## 2. Installation
 
+The repository commits `bun.lock` for deterministic, frozen-lockfile installation. Use `bun` for reproducible installs from the committed lockfile (or `npm install` if Bun is not installed locally):
+
 ```bash
-# 1. Install dependencies
+# 1. Reproducible install from the committed bun.lock (recommended)
+bun install --frozen-lockfile
+
+# Alternative (when using npm without Bun)
 npm install
 
 # 2. Copy the environment template to a local, git-ignored .env file

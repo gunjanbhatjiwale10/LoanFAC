@@ -1,0 +1,9 @@
+# Local zero-cost development profile — NEVER commit real credentials here.
+los:
+  security:
+    release-build: false
+
+logging:
+  level:
+    com.loanfac.los: INFO
+    org.springframework.security: WARN
