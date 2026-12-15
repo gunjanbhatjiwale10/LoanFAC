@@ -9,7 +9,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.loanfac.los.config.GlobalExceptionHandler;
-import com.loanfac.los.config.SecurityProperties;
 import com.loanfac.los.identity.BootstrapAndAuthService;
 import com.loanfac.los.identity.IdentityRepository;
 import com.loanfac.los.identity.UserAdminService;
@@ -34,7 +33,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 @WebMvcTest(controllers = { HealthController.class, AuthController.class, UserAdminController.class })
-@Import({ SecurityConfig.class, SessionAuthenticationFilter.class, GlobalExceptionHandler.class, SecurityProperties.class })
+@Import({ SecurityConfig.class, SessionAuthenticationFilter.class, GlobalExceptionHandler.class })
 class HealthAndAuthControllerTest {
 
     @Autowired
